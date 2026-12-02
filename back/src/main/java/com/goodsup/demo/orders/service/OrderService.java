@@ -16,6 +16,7 @@ import com.goodsup.demo.user.domain.User;
 import com.goodsup.demo.user.service.UserService;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.LocalDateTime;
@@ -30,7 +31,7 @@ public class OrderService {
     private final PaymentService paymentService;
     private final OutboxEventService outboxEventService;
 
-    @Transactional
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     public OrderResponse participateGoodsFunding(Long userId, Long goodsFundingId,ParticipateGoodsFundingRequest request) {
         User user = userService.getUser(userId);
 
