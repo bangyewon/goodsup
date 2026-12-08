@@ -1,17 +1,14 @@
 package com.goodsup.demo.orders.service;
 
-import com.goodsup.demo.common.apiResponse.ErrorCode;
-import com.goodsup.demo.common.exception.GoodsException;
 import com.goodsup.demo.goods.domain.GoodsFunding;
 import com.goodsup.demo.goods.service.GoodsFundingService;
 import com.goodsup.demo.goods.domain.GoodsFundingStatus;
 import com.goodsup.demo.orders.domain.Orders;
 import com.goodsup.demo.orders.domain.OrdersRepository;
+import com.goodsup.demo.orders.dto.FundingOrder;
 import com.goodsup.demo.orders.dto.request.ParticipateGoodsFundingRequest;
 import com.goodsup.demo.orders.dto.response.OrderResponse;
 import com.goodsup.demo.payment.service.OutboxEventService;
-import com.goodsup.demo.payment.service.PaymentService;
-import com.goodsup.demo.payment.dto.ParticipantOrder;
 import com.goodsup.demo.user.domain.User;
 import com.goodsup.demo.user.service.UserService;
 import lombok.RequiredArgsConstructor;
@@ -28,7 +25,6 @@ public class OrderService {
     private final UserService userService;
     private final GoodsFundingService goodsFundingService;
     private final OrdersRepository ordersRepository;
-    private final PaymentService paymentService;
     private final OutboxEventService outboxEventService;
 
     @Transactional(isolation = Isolation.READ_COMMITTED)
@@ -43,10 +39,6 @@ public class OrderService {
         Orders order = ordersRepository.save(request.toEntity(goodsFunding, user));
 
         if (goodsFunding.getStatus() == GoodsFundingStatus.FINISHED) {
-            List<ParticipantOrder> participantOrders = ordersRepository.findAllByGoodsFundingId(goodsFundingId).stream()
-                    .map(o -> new ParticipantOrder(o.getId(), o.getQuantity() * goodsFunding.getPrice(), o.getPaymentMethod()))
-                    .toList();
-            paymentService.createRequestedPaymentsForFunding(goodsFundingId, participantOrders);
             outboxEventService.recordPaymentFanOutRequested(goodsFundingId, LocalDateTime.now());
         }
 
@@ -56,5 +48,12 @@ public class OrderService {
     @Transactional(readOnly = true)
     public List<Long> findParticipantUserIds(Long goodsFundingId) {
         return ordersRepository.findDistinctUserIdsByGoodsFundingId(goodsFundingId);
+    }
+
+    @Transactional(readOnly = true)
+    public List<FundingOrder> findFundingOrders(Long goodsFundingId) {
+        return ordersRepository.findAllByGoodsFundingId(goodsFundingId).stream()
+                .map(o -> new FundingOrder(o.getId(), o.getQuantity(), o.getPaymentMethod()))
+                .toList();
     }
 }

@@ -170,10 +170,10 @@ class PaymentFanOutRelayConcurrencyTest extends AbstractConcurrencyIntegrationTe
                 .filter(e -> e.getAggregateId().equals(fundingId)
                         && e.getEventType() == OutboxEventType.PAYMENT_FANOUT_REQUESTED)
                 .toList();
-        List<Long> requestedPaymentIds = paymentService.findRequestedPaymentIdsByGoodsFundingId(fundingId);
 
         assertThat(fanOutEvents).hasSize(1);
-        assertThat(requestedPaymentIds).hasSize(targetQuantity);
+        // ADR-0008: Payment는 참여 트랜잭션이 아니라 릴레이가 만든다. 참여 직후에는 아직 없다.
+        assertThat(paymentService.findRequestedPaymentIdsByGoodsFundingId(fundingId)).isEmpty();
     }
 
     @Test
@@ -326,15 +326,14 @@ class PaymentFanOutRelayConcurrencyTest extends AbstractConcurrencyIntegrationTe
         LocalDateTime now = LocalDateTime.now();
         LocalDateTime farPast = now.minusMinutes(10);
 
-        // 참여 시점에 고른 결제수단이 Orders -> Payment로 그대로 전달됐는지 확인한다.
+        // 1차 시도: 카드는 즉시 성공, 무통장입금은 PENDING이라 outbox row는 아직 완결되지 않는다.
+        int firstAttemptProcessed = paymentFanOutRelayScheduler.runOnce(now, farPast, "worker-b1");
+        assertThat(firstAttemptProcessed).isZero();
+        // 참여 시점에 고른 결제수단이 Orders -> Payment로 그대로 전달됐는지 확인한다(Payment는 릴레이가 생성).
         assertThat(paymentRepository.findByOrderId(orderIdSucceeds).orElseThrow().getPaymentMethod())
                 .isEqualTo(PaymentMethod.CARD);
         assertThat(paymentRepository.findByOrderId(orderIdPending).orElseThrow().getPaymentMethod())
                 .isEqualTo(PaymentMethod.VIRTUAL_ACCOUNT);
-
-        // 1차 시도: 카드는 즉시 성공, 무통장입금은 PENDING이라 outbox row는 아직 완결되지 않는다.
-        int firstAttemptProcessed = paymentFanOutRelayScheduler.runOnce(now, farPast, "worker-b1");
-        assertThat(firstAttemptProcessed).isZero();
         assertThat(paymentRepository.findByOrderId(orderIdSucceeds).orElseThrow().getStatus())
                 .isEqualTo(PaymentStatus.SUCCEEDED);
         assertThat(paymentRepository.findByOrderId(orderIdPending).orElseThrow().getStatus())
@@ -443,5 +442,64 @@ class PaymentFanOutRelayConcurrencyTest extends AbstractConcurrencyIntegrationTe
         }
 
         log.info("A6 참여자수×PG지연 감도 분석 실측:\n{}", String.join("\n", rows));
+    }
+
+    @Test
+    void C1_Payment는_참여_직후가_아니라_릴레이_실행_후_정확히_주문_수만큼_한_번만_생성된다() {
+        User host = createUser("fanout-host-c1");
+        GoodsFunding funding = createFunding(host, 3, 1);
+        Long fundingId = funding.getId();
+        preParticipate(fundingId, 3, "fanout-pc1-");
+
+        assertThat(paymentRepository.count()).isZero();
+
+        LocalDateTime now = LocalDateTime.now();
+        LocalDateTime farPast = now.minusMinutes(10);
+        paymentFanOutRelayScheduler.runOnce(now, farPast, "worker-c1");
+
+        List<Payment> payments = paymentRepository.findAll();
+        assertThat(payments).hasSize(3);
+        assertThat(payments).allMatch(payment -> payment.getAmount() == 1000);
+        assertThat(payments).extracting(Payment::getOrderId).doesNotHaveDuplicates();
+
+        // 같은 outbox를 다시 처리해도(재claim 가정) Payment가 늘지 않는다.
+        paymentFanOutRelayScheduler.runOnce(now.plusHours(1), farPast, "worker-c1-again");
+        assertThat(paymentRepository.count()).isEqualTo(3);
+    }
+
+    @Test
+    void C2_Payment_생성이_실패하면_전부_롤백되고_outbox는_재시도_대기로_돌아간다() {
+        User host = createUser("fanout-host-c2");
+        GoodsFunding funding = createFunding(host, 2, 1);
+        Long fundingId = funding.getId();
+        Long orderId1 = orderService.participateGoodsFunding(
+                createUser("fanout-pc2-1").getId(), fundingId, new ParticipateGoodsFundingRequest(1, PaymentMethod.CARD)).id();
+        orderService.participateGoodsFunding(
+                createUser("fanout-pc2-2").getId(), fundingId, new ParticipateGoodsFundingRequest(1, PaymentMethod.CARD));
+
+        // 다른 공구 소속으로 같은 주문의 Payment를 미리 심어, 생성 도중 uk_payment_order_id 위반(DataAccessException)을 유발한다.
+        Long strayFundingId = -1L;
+        paymentRepository.saveAndFlush(Payment.builder()
+                .orderId(orderId1).goodsFundingId(strayFundingId).amount(1).paymentMethod(PaymentMethod.CARD).build());
+
+        LocalDateTime now = LocalDateTime.now();
+        LocalDateTime farPast = now.minusMinutes(10);
+        int processed = paymentFanOutRelayScheduler.runOnce(now, farPast, "worker-c2");
+
+        assertThat(processed).isZero();
+        // (a) 원자성: 이 공구의 Payment는 한 건도 남지 않는다(심어 둔 1건만 존재).
+        assertThat(paymentRepository.count()).isEqualTo(1);
+        // (b) 90분 lease 방치가 아니라 재시도 대기로 돌아가 시도 횟수와 백오프가 기록된다.
+        OutboxEvent event = fanOutEventOf(fundingId);
+        assertThat(event.getStatus()).isEqualTo(OutboxEventStatus.PENDING);
+        assertThat(event.getAttemptCount()).isEqualTo(1);
+        assertThat(event.getNextAttemptAt()).isAfter(now);
+        assertThat(fakePgPaymentGateway.callCountFor(orderId1)).isZero();
+
+        // (c) 원인이 사라지고 백오프가 지난 뒤의 다음 실행에서 정확히 주문 수만큼 생성되고 정상 종결된다.
+        paymentRepository.deleteAllInBatch();
+        paymentFanOutRelayScheduler.runOnce(now.plusHours(1), farPast, "worker-c2-retry");
+        assertThat(paymentRepository.count()).isEqualTo(2);
+        assertThat(fanOutEventOf(fundingId).getStatus()).isEqualTo(OutboxEventStatus.PROCESSED);
     }
 }

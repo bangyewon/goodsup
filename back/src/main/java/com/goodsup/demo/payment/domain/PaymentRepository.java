@@ -23,6 +23,9 @@ public interface PaymentRepository extends JpaRepository<Payment, Long> {
     List<Long> findIdsByGoodsFundingIdAndStatus(
             @Param("goodsFundingId") Long goodsFundingId, @Param("status") PaymentStatus status);
 
+    @Query("select p.orderId from Payment p where p.goodsFundingId = :goodsFundingId")
+    List<Long> findOrderIdsByGoodsFundingId(@Param("goodsFundingId") Long goodsFundingId);
+
     Optional<Payment> findByOrderId(Long orderId);
 
     @Modifying

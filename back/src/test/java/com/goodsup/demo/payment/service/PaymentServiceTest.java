@@ -57,6 +57,19 @@ class PaymentServiceTest {
     }
 
     @Test
+    void 이미_결제가_있는_주문은_건너뛰고_없는_주문만_생성한다() {
+        when(paymentRepository.findOrderIdsByGoodsFundingId(10L)).thenReturn(List.of(1L));
+
+        paymentService.createRequestedPaymentsForFunding(10L, List.of(
+                new ParticipantOrder(1L, 10000, PaymentMethod.CARD),
+                new ParticipantOrder(2L, 20000, PaymentMethod.CARD)));
+
+        ArgumentCaptor<Payment> captor = ArgumentCaptor.forClass(Payment.class);
+        verify(paymentRepository, times(1)).save(captor.capture());
+        assertThat(captor.getValue().getOrderId()).isEqualTo(2L);
+    }
+
+    @Test
     void 존재하지_않는_주문의_결제를_조회하면_예외가_발생한다() {
         when(paymentRepository.findByOrderId(anyLong())).thenReturn(Optional.empty());
 

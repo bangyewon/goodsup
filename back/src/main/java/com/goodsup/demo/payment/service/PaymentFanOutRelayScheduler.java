@@ -1,8 +1,12 @@
 package com.goodsup.demo.payment.service;
 
+import com.goodsup.demo.goods.service.GoodsFundingService;
+import com.goodsup.demo.orders.service.OrderService;
 import com.goodsup.demo.payment.domain.ChargeOutcome;
+import com.goodsup.demo.payment.dto.ParticipantOrder;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.dao.DataAccessException;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 
@@ -25,6 +29,8 @@ public class PaymentFanOutRelayScheduler {
     static final Duration PENDING_RECHECK_INTERVAL = Duration.ofMinutes(30);
 
     private final OutboxEventService outboxEventService;
+    private final OrderService orderService;
+    private final GoodsFundingService goodsFundingService;
     private final PaymentService paymentService;
     private final PaymentChargeExecutor paymentChargeExecutor;
 
@@ -54,6 +60,22 @@ public class PaymentFanOutRelayScheduler {
     private boolean processOne(Long outboxEventId, LocalDateTime now, LocalDateTime staleBefore, String workerId) {
         Optional<Long> goodsFundingId = outboxEventService.tryClaim(outboxEventId, workerId, now, staleBefore);
         if (goodsFundingId.isEmpty()) {
+            return false;
+        }
+
+        try {
+            createPayments(goodsFundingId.get());
+        } catch (DataAccessException e) {
+            // 재시도 가치가 있는 DB 계열 실패(연결·데드락·unique 위반 경합)만 잡는다. GoodsException은 그대로 전파한다.
+            boolean exhausted = outboxEventService.markPendingForRetry(
+                    outboxEventId, "Payment 생성 실패", now, BASE_BACKOFF, MAX_BACKOFF, MAX_ATTEMPTS);
+            if (exhausted) {
+                log.error("Payment 생성 재시도 소진: outboxEventId={}, goodsFundingId={}",
+                        outboxEventId, goodsFundingId.get(), e);
+            } else {
+                log.warn("Payment 생성 실패, 재시도 예약: outboxEventId={}, goodsFundingId={}",
+                        outboxEventId, goodsFundingId.get(), e);
+            }
             return false;
         }
 
@@ -87,5 +109,13 @@ public class PaymentFanOutRelayScheduler {
             log.error("결제 fan-out 최대 재시도 초과: outboxEventId={}, goodsFundingId={}", outboxEventId, goodsFundingId.get());
         }
         return false;
+    }
+
+    private void createPayments(Long goodsFundingId) {
+        int price = goodsFundingService.getPrice(goodsFundingId);
+        List<ParticipantOrder> participantOrders = orderService.findFundingOrders(goodsFundingId).stream()
+                .map(o -> new ParticipantOrder(o.orderId(), o.quantity() * price, o.paymentMethod()))
+                .toList();
+        paymentService.createRequestedPaymentsForFunding(goodsFundingId, participantOrders);
     }
 }

@@ -14,7 +14,9 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.LocalDateTime;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 
 @Service
 @RequiredArgsConstructor
@@ -24,7 +26,11 @@ public class PaymentService {
 
     @Transactional
     public void createRequestedPaymentsForFunding(Long goodsFundingId, List<ParticipantOrder> participantOrders) {
+        Set<Long> existingOrderIds = new HashSet<>(paymentRepository.findOrderIdsByGoodsFundingId(goodsFundingId));
         for (ParticipantOrder participantOrder : participantOrders) {
+            if (existingOrderIds.contains(participantOrder.orderId())) {
+                continue;
+            }
             Payment payment = Payment.builder()
                     .orderId(participantOrder.orderId())
                     .goodsFundingId(goodsFundingId)
