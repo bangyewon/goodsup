@@ -5,6 +5,7 @@ import com.goodsup.demo.common.exception.GoodsException;
 import com.goodsup.demo.payment.domain.OutboxEvent;
 import com.goodsup.demo.payment.domain.OutboxEventRepository;
 import com.goodsup.demo.payment.domain.OutboxEventStatus;
+import com.goodsup.demo.payment.domain.RetryOutcome;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -41,25 +42,24 @@ public class OutboxEventService {
     }
 
     @Transactional
-    public void markProcessed(Long outboxEventId) {
+    public boolean markProcessed(String workerId,Long outboxEventId) {
         OutboxEvent outboxEvent = outboxEventRepository.findByIdForUpdate(outboxEventId)
                 .orElseThrow(() -> new GoodsException(ErrorCode.ENTITY_NOT_FOUND));
-        outboxEvent.markProcessed();
+        return outboxEvent.markProcessed(workerId);
     }
 
     @Transactional
-    public void markPendingRecheck(Long outboxEventId, LocalDateTime now, Duration recheckInterval) {
+    public boolean markPendingRecheck(String workerId,Long outboxEventId, LocalDateTime now, Duration recheckInterval) {
         OutboxEvent outboxEvent = outboxEventRepository.findByIdForUpdate(outboxEventId)
                 .orElseThrow(() -> new GoodsException(ErrorCode.ENTITY_NOT_FOUND));
-        outboxEvent.markPendingRecheck(now, recheckInterval);
+        return outboxEvent.markPendingRecheck(workerId,now, recheckInterval);
     }
 
     @Transactional
-    public boolean markPendingForRetry(Long outboxEventId, String error, LocalDateTime now,
-                                        Duration baseBackoff, Duration maxBackoff, int maxAttempts) {
+    public RetryOutcome markPendingForRetry(String workerId, Long outboxEventId, String error, LocalDateTime now,
+                                            Duration baseBackoff, Duration maxBackoff, int maxAttempts) {
         OutboxEvent outboxEvent = outboxEventRepository.findByIdForUpdate(outboxEventId)
                 .orElseThrow(() -> new GoodsException(ErrorCode.ENTITY_NOT_FOUND));
-        outboxEvent.markPendingForRetry(error, now, baseBackoff, maxBackoff, maxAttempts);
-        return outboxEvent.getStatus() == OutboxEventStatus.FAILED;
+        return outboxEvent.markPendingForRetry(workerId,error, now, baseBackoff, maxBackoff, maxAttempts);
     }
 }

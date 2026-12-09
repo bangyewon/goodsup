@@ -87,31 +87,40 @@ public class OutboxEvent extends BaseEntity {
         this.claimedAt = now;
         return true;
     }
+    /**
+     * @return markProcessed,markPendingRecheck의 경우 false면 다른 워커가 소유한 row라서 아무것도 바꾸지 않음 의미
+     */
 
-    public void markProcessed() {
+    public boolean markProcessed(String workerId) {
+        if(!isClaimedBy(workerId)) {
+            return false;
+        }
         if (this.status == OutboxEventStatus.PROCESSED) {
-            return;
+            return true;
         }
-        if (this.status != OutboxEventStatus.PROCESSING) {
+        if (this.status != OutboxEventStatus.PROCESSING)
             throw new IllegalStateException("PROCESSING 상태에서만 완료 처리할 수 있습니다: id=" + this.id);
-        }
+
         this.status = OutboxEventStatus.PROCESSED;
+        return true;
     }
 
-    /**
-     * PG가 아직 결과를 확정하지 않은 경우(예: 무통장입금 입금 대기, ADR-0006 설계 축 1)에 사용한다.
-     * 시도가 실패한 게 아니라 아직 안 끝난 것이므로 {@code attemptCount}/{@code lastError}를
-     * 건드리지 않고 재확인 시각만 미룬다.
-     */
-    public void markPendingRecheck(LocalDateTime now, Duration recheckInterval) {
+    public boolean markPendingRecheck(String workerId, LocalDateTime now, Duration recheckInterval) {
+        if(!isClaimedBy(workerId)) {
+            return false;
+        }
         if (this.status != OutboxEventStatus.PROCESSING) {
             throw new IllegalStateException("PROCESSING 상태에서만 재확인 대기로 전환할 수 있습니다: id=" + this.id);
         }
         this.status = OutboxEventStatus.PENDING;
         this.nextAttemptAt = now.plusSeconds(recheckInterval.toSeconds());
+        return true;
     }
 
-    public void markPendingForRetry(String error, LocalDateTime now, Duration baseBackoff, Duration maxBackoff, int maxAttempts) {
+    public RetryOutcome markPendingForRetry(String workerId, String error, LocalDateTime now, Duration baseBackoff, Duration maxBackoff, int maxAttempts) {
+        if(!isClaimedBy(workerId)) {
+            return RetryOutcome.NOT_OWNER;
+        }
         if (this.status != OutboxEventStatus.PROCESSING) {
             throw new IllegalStateException("PROCESSING 상태에서만 재시도 대기로 전환할 수 있습니다: id=" + this.id);
         }
@@ -119,10 +128,15 @@ public class OutboxEvent extends BaseEntity {
         this.lastError = error;
         if (this.attemptCount >= maxAttempts) {
             this.status = OutboxEventStatus.FAILED;
-            return;
+            return RetryOutcome.EXHAUSTED;
         }
         long delaySeconds = Math.min(baseBackoff.toSeconds() * (1L << attemptCount), maxBackoff.toSeconds());
         this.status = OutboxEventStatus.PENDING;
         this.nextAttemptAt = now.plusSeconds(delaySeconds);
+        return RetryOutcome.SCHEDULED;
+    }
+
+    private boolean isClaimedBy(String workerId) {
+        return claimedBy != null && claimedBy.equals(workerId);
     }
 }

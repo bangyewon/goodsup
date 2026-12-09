@@ -3,6 +3,7 @@ package com.goodsup.demo.payment.service;
 import com.goodsup.demo.goods.service.GoodsFundingService;
 import com.goodsup.demo.orders.service.OrderService;
 import com.goodsup.demo.payment.domain.ChargeOutcome;
+import com.goodsup.demo.payment.domain.RetryOutcome;
 import com.goodsup.demo.payment.dto.ParticipantOrder;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -65,16 +66,17 @@ public class PaymentFanOutRelayScheduler {
 
         try {
             createPayments(goodsFundingId.get());
+            //TODO 이거 예외 맞음?
         } catch (DataAccessException e) {
-            // 재시도 가치가 있는 DB 계열 실패(연결·데드락·unique 위반 경합)만 잡는다. GoodsException은 그대로 전파한다.
-            boolean exhausted = outboxEventService.markPendingForRetry(
-                    outboxEventId, "Payment 생성 실패", now, BASE_BACKOFF, MAX_BACKOFF, MAX_ATTEMPTS);
-            if (exhausted) {
-                log.error("Payment 생성 재시도 소진: outboxEventId={}, goodsFundingId={}",
+            RetryOutcome outcome = outboxEventService.markPendingForRetry(
+                    workerId, outboxEventId,"payment 생성 실패", now, BASE_BACKOFF, MAX_BACKOFF, MAX_ATTEMPTS);
+            switch (outcome) {
+                case EXHAUSTED -> log.error("payment 생성 재시도 소진 : outboxEventId={}, goodsFundingId={}",
                         outboxEventId, goodsFundingId.get(), e);
-            } else {
-                log.warn("Payment 생성 실패, 재시도 예약: outboxEventId={}, goodsFundingId={}",
+                case SCHEDULED -> log.warn("Payment 생성 실패, 재시도 예약: outboxEventId={}, goodsFundingId={}",
                         outboxEventId, goodsFundingId.get(), e);
+                case NOT_OWNER -> log.info("outbox 소유권 없음 : outboxEventId={}, workerId={}",
+                        outboxEventId, workerId);
             }
             return false;
         }
@@ -93,20 +95,31 @@ public class PaymentFanOutRelayScheduler {
         }
 
         if (allDone) {
-            outboxEventService.markProcessed(outboxEventId);
+            if (!outboxEventService.markProcessed(workerId, outboxEventId)) {
+                log.info("outbox 소유권 없음 : outboxEventId={}, workerId={}", outboxEventId, workerId);
+                return false;
+            }
             return true;
         }
 
         if (anyAwaitingPg) {
-            outboxEventService.markPendingRecheck(outboxEventId, now, PENDING_RECHECK_INTERVAL);
+            if (!outboxEventService.markPendingRecheck(workerId, outboxEventId, now, PENDING_RECHECK_INTERVAL)) {
+                log.info("outbox 소유권 없음 : outboxEventId={}, workerId={}", outboxEventId, workerId);
+            }
             return false;
         }
 
-        boolean terminallyFailed = outboxEventService.markPendingForRetry(
-                outboxEventId, "일부 결제 미완료", now, BASE_BACKOFF, MAX_BACKOFF, MAX_ATTEMPTS);
-        if (terminallyFailed) {
-            paymentService.markAllRemainingRequestedAsFailed(goodsFundingId.get());
-            log.error("결제 fan-out 최대 재시도 초과: outboxEventId={}, goodsFundingId={}", outboxEventId, goodsFundingId.get());
+        RetryOutcome outcome = outboxEventService.markPendingForRetry(
+                workerId, outboxEventId, "일부 결제 미완료", now, BASE_BACKOFF, MAX_BACKOFF, MAX_ATTEMPTS);
+        switch (outcome) {
+            case EXHAUSTED -> {
+                paymentService.markAllRemainingRequestedAsFailed(goodsFundingId.get());
+                log.error("결제 fan-out 최대 재시도 초과: outboxEventId={}, goodsFundingId={}",
+                        outboxEventId, goodsFundingId.get());
+            }
+            case NOT_OWNER -> log.info("outbox 소유권 없음 : outboxEventId={}, workerId={}",
+                    outboxEventId, workerId);
+            case SCHEDULED -> { }
         }
         return false;
     }

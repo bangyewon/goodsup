@@ -242,18 +242,64 @@ class PaymentFanOutRelayConcurrencyTest extends AbstractConcurrencyIntegrationTe
         // 외부 PG 호출 자체는 lease 재claim 윈도우에서 중복될 수 있다는 가설을 검증한다.
         assertThat(fakePgPaymentGateway.callCountFor(orderId1)).isEqualTo(2);
 
-        // 회귀 고정: 뒤늦게 완료 처리를 시도하는 워커가 이미 PROCESSED된 row를 만나도
-        // OutboxEvent.markProcessed()가 예외 없이 흡수해야 한다(최초 재현 시엔 worker1Failure가
+        // 회귀 고정: 뒤늦게 완료 처리를 시도하는 워커가 예외를 내면 안 된다(최초 재현 시엔 worker1Failure가
         // IllegalStateException이었음 — ADR-0004 실측 로그 참고).
+        // 소유자 검증 이후: 재claim으로 소유권을 잃은 worker-1은 완료 처리가 거부되어 완료 건수에 잡히지 않고,
+        // 현재 소유자인 worker-2만 1건으로 집계된다(완료 순서와 무관하게 결정적).
         assertThat(worker1Failure).isNull();
         assertThat(worker2Failure).isNull();
-        assertThat(worker1Processed).isEqualTo(1);
+        assertThat(worker1Processed).isZero();
         assertThat(worker2Processed).isEqualTo(1);
 
         Payment payment1 = paymentRepository.findByOrderId(orderId1).orElseThrow();
         Payment payment2 = paymentRepository.findByOrderId(orderId2).orElseThrow();
         assertThat(payment1.getStatus()).isEqualTo(PaymentStatus.SUCCEEDED);
         assertThat(payment2.getStatus()).isEqualTo(PaymentStatus.SUCCEEDED);
+    }
+
+    @Test
+    void A7_소유권을_잃은_워커의_재시도_예약은_거부되어_attemptCount가_이중으로_오르지_않는다() throws Exception {
+        User host = createUser("fanout-host7");
+        GoodsFunding funding = createFunding(host, 1, 1);
+        Long fundingId = funding.getId();
+        Long orderId1 = orderService.participateGoodsFunding(
+                createUser("fanout-p7-1").getId(), fundingId, new ParticipateGoodsFundingRequest(1, PaymentMethod.CARD)).id();
+        // 두 워커 모두 결제가 실패해 markPendingForRetry 경로로 가게 만든다.
+        fakePgPaymentGateway.alwaysFail(orderId1);
+
+        LocalDateTime claimTime = LocalDateTime.now();
+        CountDownLatch sharedRelease = new CountDownLatch(1);
+        CountDownLatch worker1Started = new CountDownLatch(1);
+        fakePgPaymentGateway.blockOrderUntil(orderId1, sharedRelease, worker1Started);
+
+        ExecutorService executorService = Executors.newFixedThreadPool(2);
+        Future<Integer> worker1 = executorService.submit(
+                () -> paymentFanOutRelayScheduler.runOnce(claimTime, claimTime.minusMinutes(10), "worker-1"));
+        assertThat(worker1Started.await(10, TimeUnit.SECONDS)).isTrue();
+
+        CountDownLatch worker2Started = new CountDownLatch(1);
+        fakePgPaymentGateway.blockOrderUntil(orderId1, sharedRelease, worker2Started);
+        // staleBefore를 claimTime 이후로 주입해 worker-1의 lease가 만료된 상황을 재현한다(A2와 동일).
+        Future<Integer> worker2 = executorService.submit(() -> paymentFanOutRelayScheduler.runOnce(
+                claimTime.plusSeconds(2), claimTime.plusSeconds(1), "worker-2"));
+        assertThat(worker2Started.await(10, TimeUnit.SECONDS)).isTrue();
+        sharedRelease.countDown();
+
+        worker1.get(10, TimeUnit.SECONDS);
+        worker2.get(10, TimeUnit.SECONDS);
+        executorService.shutdown();
+
+        OutboxEvent event = fanOutEventOf(fundingId);
+        log.info("A7 결과: attemptCount={}, status={}, claimedBy={}",
+                event.getAttemptCount(), event.getStatus(), event.getClaimedBy());
+
+        // 소유자 검증 전에는 두 워커가 각각 attemptCount를 올려 2가 됐다.
+        // 검증 후에는 현재 소유자(worker-2)의 예약 1회만 반영된다.
+        assertThat(event.getAttemptCount()).isEqualTo(1);
+        assertThat(event.getStatus()).isEqualTo(OutboxEventStatus.PENDING);
+        assertThat(event.getClaimedBy()).isEqualTo("worker-2");
+        assertThat(paymentRepository.findByOrderId(orderId1).orElseThrow().getStatus())
+                .isEqualTo(PaymentStatus.REQUESTED);
     }
 
     @Test
