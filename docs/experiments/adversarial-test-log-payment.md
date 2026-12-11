@@ -4,94 +4,72 @@
 
 ## 발견 기록
 
-대상 로직: `PaymentFanOutRelayScheduler`/`OutboxEventService`/`PaymentService`의 결제 fan-out
-claim/lease/재시도(ADR-0004 A안: Outbox + 폴링 릴레이, 이슈 #9). CLAUDE.md 절차대로 Claude가 먼저
-후보 시나리오(A1~A5)를 제안하고, 사람이 전부 선정해 `PaymentFanOutRelayConcurrencyTest`로 재현했다.
+대상 로직: `PaymentFanOutRelayScheduler`/`OutboxEventService`의 claim/lease(ADR-0004 A안: Outbox + 폴링 릴레이, 이슈 #9)와,
+Payment 생성을 참여 트랜잭션에서 릴레이로 옮긴 변경(이슈 #19, ADR-0008). 이 파일에는 **A2(lease 재claim 경합)** 와
+**마지막 참여자 응답시간 측정**만 남긴다.
 
 | # | 시나리오 | 실제 재현 여부 | 원인 | 수정 내용 | 관련 커밋 |
 |---|---|---|---|---|---|
-| A1 | 참여 레이스로 마지막 한자리를 두고 경합해도 `PAYMENT_FANOUT_REQUESTED` outbox row가 정확히 1건만 생성되는가 | 재현 안 됨(정상 동작 확인) | `OrderService.participateGoodsFunding`이 `GoodsFunding` 비관적 락 트랜잭션 안에서 Payment 생성·outbox insert까지 원자적으로 묶어, 목표 달성 전이가 단 한 번만 일어남(ADR-0001과 동일한 보호) | - | - |
 | A2 | lease(`LEASE_TIMEOUT`) 초과로 다른 워커가 같은 outbox row를 재claim하면, 원래 워커와 새 워커가 동시에 같은 결제를 PG에 중복 호출하고, 뒤늦게 완료 처리하려는 워커가 예외를 던질 수 있다 | **재현됨** | PG 호출은 트랜잭션 밖에서 수행되므로(금지 패턴 회피) claim 이후엔 lease만으로 소유권을 주장한다 — 두 워커가 동시에 `chargeOne`을 호출하면 PG 호출 자체가 중복되고(실측: `order1 PG 호출 횟수=2`), 뒤늦은 워커가 이미 `PROCESSED`인 row에 `OutboxEvent.markProcessed()`를 호출하며 `IllegalStateException`이 `runOnce`의 `DataAccessException` catch를 뚫고 전파됨(실측 로그: `worker1Failure=java.lang.IllegalStateException: PROCESSING 상태에서만 완료 처리할 수 있습니다`) | `OutboxEvent.markProcessed()`가 이미 `PROCESSED`면 예외 대신 조용히 흡수하도록 변경(`Payment.markSucceeded/markFailed`와 같은 방식). PG 이중 호출 자체(외부 호출 레벨의 at-least-once)는 idempotency key(`"order-" + orderId`)에 의존하는 기존 설계를 그대로 유지 — DB 상태(Payment)는 두 경우 모두 정합했다 | 이번 커밋(OutboxEvent/PaymentFanOutRelayConcurrencyTest) |
-| A3 | 이미 `SUCCEEDED`인 결제가 다음 재시도 사이클에서 다시 PG 호출되지 않는가 | 재현 안 됨(정상 동작 확인) | `PaymentService.findRequestedPaymentIdsByGoodsFundingId`가 `status=REQUESTED`만 조회해 이후 사이클의 후보 목록에서 제외됨(실측: 성공건 PG 호출 1회 고정) | - | - |
-| A4 | `MAX_ATTEMPTS` 소진 후 `markAllRemainingRequestedAsFailed`가 이미 `SUCCEEDED`된 결제는 보존하고 `REQUESTED`만 `FAILED`로 확정하는가 | 재현 안 됨(정상 동작 확인) | 실패건만 재시도 소진 후 `FAILED` 확정, 성공건은 그대로 `SUCCEEDED` 유지(실측 로그: `성공건 PG 호출=1회, 실패건 PG 호출=5회`, 당시 `MAX_ATTEMPTS=5` 기준) | - | - |
-| A5 | claim~처리완료 지연(참고 지표) | 해당 없음(버그 시나리오 아님) | 로컬 MySQL Testcontainers + 즉시 응답하는 fake PG 기준, n=20, p50=25ms, p95=40~65ms(2회 실측) | - | - |
-| A6 | 참여자 수(N)와 PG 호출 1건당 지연(L)에 따라 한 outbox row 처리 소요시간이 어떻게 늘어나는가(LEASE_TIMEOUT 근거 마련용, 버그 시나리오 아님) | 해당 없음(감도 분석) | `chargeOne`이 순차 호출이라 총 소요시간이 N에 거의 선형으로 늘어남을 확인. 단일 샘플(n=1/조합) 실측: L=0ms일 때 N=5→76ms, N=20→163ms, N=50→331ms(참여자당 6.6~15.2ms, N이 커질수록 고정 오버헤드 비중이 줄며 수렴). L=100ms일 때 N=5→625ms, N=20→2399ms, N=50→6112ms(참여자당 120~125ms, 즉 시뮬레이션 지연 대비 릴레이 자체 오버헤드는 참여자당 약 20~25ms) | - | - |
 | A2-테스트환경 | (테스트 환경 자체의 결함) A2를 처음 작성했을 때 "재claim한 워커(worker-2)" 호출을 메인 스레드에서 동기로 실행하고, 블록을 푸는 코드(`order1Release.countDown()`)를 그 다음 줄에 둠 — worker-2도 worker-1과 같은 블록 지점(order1)에서 멈추므로, 블록을 풀어야 할 메인 스레드 자신이 먼저 블록돼버려 전체가 데드락됨(jstack으로 확인: 32분 경과, 워커 CPU 시간 0.02초 미만) | **재현됨** | "블록을 거는 지점"과 "그 블록을 푸는 지점"이 같은 실행 흐름(메인 스레드) 안에 있어, 자기 자신이 필요로 하는 release를 실행할 수 없는 자기 참조 데드락이었다 | 두 워커 모두 `ExecutorService`의 백그라운드 스레드로 제출하고, `worker1Started`/`worker2Started` 두 개의 개별 래치로 "둘 다 블록에 진입했음"을 확인한 뒤에야 메인 스레드에서 release하도록 재작성 | 이번 커밋(PaymentFanOutRelayConcurrencyTest) |
-| 전체스위트-테스트환경 | (테스트 환경 자체의 결함) A2 수정 후 개별 클래스 실행은 전부 통과했는데, 전체 스위트(`./gradlew test`)로 돌리자 A3/A4가 `expected: 0 but was: 1`로 실패 | **재현됨** | ADR-0001 당시 작성된 `OrderConcurrencyIntegrationTest`(목표 수량 30건을 채우는 참여 동시성 테스트)에 `@AfterEach` 정리가 없었다. 이 테스트는 결제 fan-out 기능이 생기기 전에 작성돼, 목표 달성 시 Payment/outbox row가 같이 생긴다는 사실을 반영하지 못했다 — 싱글턴 MySQL 컨테이너를 공유하는 다른 클래스가 이 남은 outbox row까지 자기 실측에 집계했다 | 다른 4개 동시성 테스트 클래스와 동일하게 `PaymentRepository`/`OutboxEventRepository`를 주입받아 FK 순서(payment → outbox_event → orders → goods_funding → user)로 정리하는 `@AfterEach` 추가 | 이번 커밋(OrderConcurrencyIntegrationTest) |
 
-## 회고 (#9, ADR-0004 A안)
+## 회고 (A2)
 
-- **예상대로였던 부분**: A1/A3/A4는 재현되지 않았다. ADR-0001에서 쓴 방식(비관적 락, `REQUESTED` 필터링,
-  명시적 소진 카운트)을 결제에도 적용했고, 이 시나리오 범위에서는 문제가 없었다.
-- **예상과 달랐던 부분(A2)**: 이번에 재현된 유일한 프로덕션 버그다. PG 중복 호출은 idempotency key로
-  감수하기로 한 리스크였다. 실제로 재현해 보니 진짜 문제는 그 뒤였다. 두 워커가 모두 자기가 완료 처리를
-  해야 한다고 보고 `markProcessed`를 호출하다가 미처리 예외가 났다. 분석만으로는 이 지점을 예측하지 못했고,
+- **분석만으로는 예측하지 못한 부분**: PG 중복 호출은 idempotency key로 감수하기로 한 리스크였다. 실제로 재현해 보니
+  진짜 문제는 그 뒤였다. 두 워커가 모두 자기가 완료 처리를 해야 한다고 보고 `markProcessed`를 호출하다가 미처리 예외가 났다.
   스레드를 블록시켜 재현한 뒤에야 알았다.
-- **테스트 쪽에서 나온 문제**: A2 재현 테스트 자체에 데드락이 있었다. 블록을 거는 쪽과 푸는 쪽이 같은 메인
-  스레드에 있었기 때문이다. 이후 지연 재현 테스트는 두 쪽을 서로 다른 스레드에 둔다. 또 개별 클래스 실행은
-  통과하는데 전체 스위트에서만 A3/A4가 실패했다. 결제 기능이 생기기 전에 작성된
-  `OrderConcurrencyIntegrationTest`가 새로 생긴 Payment/outbox row를 정리하지 않아서였다. 새 부수효과를
-  추가하면 기존 테스트의 정리 로직도 확인하고, 전체 스위트를 돌려야 한다.
+- **테스트 쪽에서 나온 문제**: A2 재현 테스트 자체에 데드락이 있었다. 블록을 거는 쪽과 푸는 쪽이 같은 메인 스레드에
+  있었기 때문이다. 이후 지연 재현 테스트는 두 쪽을 서로 다른 스레드에 둔다.
 - **아직 모르는 것**: PG 중복 호출은 idempotency key에 맡겼고, 실제 PG 연동 전까지는 검증하지 못했다
   (ADR-0004 "참고 — 향후 실측이 필요한 하위 질문" 참고).
 
-## 후속: LEASE_TIMEOUT 근거 마련을 위한 감도 분석(A6)
+## Payment 생성 위치 이전 — 마지막 참여자 응답시간 실측 (#19, ADR-0008 실험 1)
 
-`PaymentFanOutRelayScheduler`의 `MAX_ATTEMPTS`/`LEASE_TIMEOUT`/`BASE_BACKOFF`/`MAX_BACKOFF`가
-실측 없는 임시 기본값이라는 점을 ADR-0004 "향후 실측이 필요한 하위 질문"에 남긴 뒤, `LEASE_TIMEOUT`
-쪽만 먼저 실측을 시도했다. `FakePgPaymentGateway`에 고정 지연(`withLatency`)을 추가하고, 참여자
-수(N)를 5/20/50으로, PG 호출 1건당 지연(L)을 0ms/100ms로 바꿔가며 `runOnce()` 소요시간을 쟀다
-(`PaymentFanOutRelayConcurrencyTest.A6`).
+`LastParticipantLatencyExperimentTest`(`LATENCY_EXPERIMENT=true`일 때만 실행). 목표 수량 N의 공구에서 N-1명을
+순차 참여시킨 뒤 **마지막 1건의 `participateGoodsFunding` 응답 시간**을 잰다(공구 락을 쥔 채 실행되므로 락 점유 시간의
+상한이기도 하다). 같은 테스트를 변경 전 커밋(`a7c4ce0`, 참여 트랜잭션에서 주문 조회 + Payment 생성)과 변경 후(`2f83c5c`)에서
+각각 실행했다. 측정 조건은 아래 "측정 환경"에 적었다.
 
-**한계**: 조합당 1회 샘플(n=1)만 측정했다 — A5(claim~처리완료 지연)처럼 n=20으로 p50/p95를 낼
-정도의 반복 측정은 하지 않았다. 그래서 이 수치는 지연 분포가 아니라 "N에 비례해 늘어나는가, 릴레이 자체 오버헤드가 일정한가"를 보는 **감도 분석**으로만 쓴다.
+### 측정 환경
 
-**실측으로 확인된 것**: 총 처리시간이 N에 거의 선형으로 늘어나고, 릴레이 자체의 참여자당 오버헤드(락 재확인·DB 조회·
-`markProcessed`/`markPendingForRetry` 커밋 등)가 시뮬레이션 지연(L=100ms) 대비 약 20~25ms 수준이라는 것.
-
-**실측으로 확인되지 않은 것(여전히 남은 가정)**:
-- 실제 PG사 승인 API의 왕복 지연(L)·타임아웃 스펙 — PG SDK가 아직 `LoggingPgPaymentGateway`
-  플레이스홀더라 관찰 가능한 데이터가 없다. 이번 실측은 L을 0ms/100ms로 가정해 대입해본 것일 뿐,
-  실제 L을 측정한 게 아니다.
-- 한 공구(funding)의 최대 참여자 수(N) — `GoodsFunding`에 `targetQuantity` 상한을 코드 레벨로
-  두지 않아서, "현실적으로 N이 최대 몇까지 가는가"는 코드에서 유도할 수 없는 비즈니스 가정이다.
-
-**도출된 공식(수치가 아니라 형태만)**:
-
-```
-outbox row 1건 처리 소요시간 ≈ N × (L + 릴레이 오버헤드) + 고정 오버헤드
-LEASE_TIMEOUT ≥ maxN × (PG 타임아웃 스펙 + 릴레이 오버헤드) × 안전마진
-```
-
-실측으로 "릴레이 오버헤드"와 "N에 비례"는 근거가 생겼지만, `maxN`과 `PG 타임아웃 스펙`이라는
-외부 입력 두 개가 채워지기 전까지는 이 공식이 구체적인 숫자(예: 5분)로 확정될 수 없다. `MAX_ATTEMPTS`/
-`BASE_BACKOFF`/`MAX_BACKOFF`는 이번 지연 실측과는 다른 종류의 결정(장애 지속 시 얼마나 오래
-재시도를 허용할지의 비즈니스 SLA)이라 이번 실측 대상에서 제외했다 — 별도로 다뤄야 한다.
-
-**후속 확정**: 남은 입력값(PG 타임아웃 5초, maxN 1000명, 재시도 SLA 약 1시간)은 사용자가 정책으로
-직접 확정했다 — 실측 데이터가 아니라 사용자 결정이므로 이 실험 로그가 아니라 `docs/adr/
-0004-payment-fanout-trigger-strategy.md` "결정" 아래 "재시도/점유 만료 상수 확정" 절에 선택 근거와 함께
-기록했다. 그 결정과 위 실측 공식을 결합해 `MAX_ATTEMPTS=11`, `LEASE_TIMEOUT=90분`으로 확정하고
-`PaymentFanOutRelayScheduler`에 반영했다(`BASE_BACKOFF`/`MAX_BACKOFF`는 역산 결과 변경 불필요로
-확인되어 10초/10분 그대로 유지).
-
-## B안(CDC) 경량 PoC 실측 (#9, ADR-0004 B안)
-
-`OutboxCdcPocTest`(`CDC_POC=true`일 때만 실행, 격리된 MySQL(binlog ROW)+Kafka(cp-kafka 7.6.1)+
-Debezium Connect 2.7 컨테이너). 결제를 처리하는 컨슈머는 만들지 않고 "outbox insert가 토픽에 도달하는가"와
-"커밋~토픽 도달 지연"만 측정했다.
-
-| 항목 | 결과 |
+| 항목 | 값 |
 |---|---|
-| outbox insert → Kafka 토픽 도달 | 도달함(워밍업 1건 + 측정 20건 모두 30초 내 도달) |
-| 커밋~토픽 도달 지연 (n=20) | p50=496ms, p95=502ms (min 485 / max 509) |
+| 하드웨어 | Apple M1(8코어), 메모리 8GB, macOS 26.5.2 (노트북에서 IDE·Docker 등 다른 프로세스가 같이 떠 있었고 통제하지 않았다) |
+| Docker | Docker Engine 29.6.1, VM 자원 8 CPU / 약 4GB 메모리(`docker info` 기준) |
+| DB | Testcontainers 싱글턴 `mysql:8.0` 컨테이너(패치 버전은 기록하지 않음), 서버 설정 튜닝 없음(기본값), 앱↔DB는 Docker 포트 매핑을 통한 로컬 연결 |
+| JVM / 프레임워크 | OpenJDK 26.0.1, Spring Boot 4.1.0, Spring Data JPA(Hibernate), MySQL Connector/J, Testcontainers 1.20.4 |
+| 커넥션 풀 | Spring Boot 기본 HikariCP(설정 파일에 별도 지정 없음) |
+| 스키마 | `spring.jpa.hibernate.ddl-auto=update`로 빈 컨테이너에 생성. 인덱스·제약은 엔티티 정의 그대로(`uk_payment_order_id` 등) |
+| 트랜잭션 | `participateGoodsFunding`은 `READ_COMMITTED`, 공구 row `PESSIMISTIC_WRITE` 락(ADR-0001) |
+| **SQL 로깅** | **`spring.jpa.show-sql=true`, `format_sql=true`가 켜진 상태로 측정**(`application.properties`가 테스트에도 적용됨). 모든 SQL이 표준출력으로 나가므로 문장 수가 많은 변경 전 경로(Payment N건 INSERT)의 시간에 로깅 비용이 포함되어 있을 수 있다. 끈 상태로는 측정하지 않았다 |
+| 변경 전 코드 | 커밋 `a7c4ce0`을 별도 worktree로 체크아웃(참여 트랜잭션에서 `findAllByGoodsFundingId` + Payment N건 `save` + outbox 기록). 이 worktree는 gitignore 대상인 `application.properties`를 현재 저장소에서 복사해 사용 |
+| 변경 후 코드 | 커밋 `2f83c5c`의 메인 코드(참여 트랜잭션은 outbox 1건만 기록, Payment는 릴레이가 생성). 측정 테스트 파일은 두 쪽에 동일한 사본 |
+| 측정 구간 | `System.nanoTime()`으로 `OrderService.participateGoodsFunding` 호출 한 번 전후를 쟀다. 프록시, 트랜잭션 시작·커밋, DB 왕복이 포함되고 HTTP·컨트롤러·직렬화는 제외 |
+| 시나리오 | 공구 1건당 목표 수량 N, 1인당 최대 1개, 가격 1000, 결제수단 CARD. 서로 다른 N명의 유저가 **순차**로 참여(동시성 없음). N-1번째까지는 일반 참여, N번째가 마지막(= `FINISHED` 전이) |
+| 반복 | 워밍업 1회(N=10, 결과 버림) 후 N∈{10,100,500}마다 5회. 매 시도 사이에 공구·주문·Payment·outbox·알림 데이터를 모두 삭제해 테이블 크기를 N 이하로 유지. 유저 500명은 전체 측정 동안 재사용 |
+| 집계 | "마지막 참여"는 5회 값의 median/min/max. "그 외 참여 평균"은 시도마다 앞선 N-1건의 평균을 구한 뒤 5회 평균 |
+| 실행 방법 | `LATENCY_EXPERIMENT=true ./gradlew test --tests '*LastParticipantLatencyExperimentTest' -i` (변경 전·후 각각 한 번씩, 변경 전을 먼저 실행) |
+
+**재현성 참고**: 같은 조건을 반복한 것이 아니라 변경 전·후를 한 번씩만 돌린 결과다. 앞서 마감 시각 문제로 실패하거나 조건이 달랐던 실행들의 값은
+위 표에 쓰지 않았다. 그 실행들에서 N=10의 마지막 참여 median이 변경 전 102ms(실패한 실행), 변경 후 51ms로 위 표(37ms, 13.6ms)보다 컸다.
+N이 작을 때는 JIT·커넥션 워밍업과 환경 잡음의 영향이 커서 **N=10의 절대값과 변경 전후 차이는 N=100, 500보다 신뢰도가 낮다.**
+N=100, 500에서 변경 후 값이 12~16ms로 일관된 것은 여러 실행에서 공통이었다.
+
+| N | 변경 전 마지막 참여 ms (median / min / max) | 변경 후 마지막 참여 ms (median / min / max) | 그 외 참여 평균 ms (전 → 후) |
+|---|---|---|---|
+| 10 | 37.3 / 28.7 / 70.0 | 13.6 / 12.9 / 27.9 | 19.3 → 16.4 |
+| 100 | 265.9 / 100.3 / 438.6 | 13.9 / 9.8 / 62.5 | 19.5 → 18.9 |
+| 500 | 633.3 / 274.4 / 1108.9 | 12.6 / 5.6 / 28.1 | 16.2 → 14.1 |
+
+**관찰**
+- 변경 전에는 마지막 참여 응답이 N에 비례해 늘었다(N=10→500에서 median 37→633ms). 변경 후에는 N과 무관하게 약 13ms로 일반
+  참여(14~19ms)와 같은 수준이다. 가설("변경 전은 N에 비례, 변경 후는 평탄")과 일치했다.
+- 그 외 참여의 평균은 변경 전후가 비슷했다(요청 경로가 같다).
 
 **해석 시 주의**
-- 분포가 485~509ms로 매우 좁다. 이 값은 CDC 파이프라인의 본질적 지연이라기보다 Debezium 커넥터의
-  기본 폴링 간격(`poll.interval.ms` 기본값 500ms로 알고 있음)에 걸린 값일 수 있지만, **이번
-  실험에서 설정을 바꿔 확인하지 않았으므로 가설이다.**
-- 순차 insert 20건, 단일 브로커, 로컬 Docker 기준이다. 동시 부하·장애 복구(커넥터 재시작 시 offset
-  재개, 중복 발행)·컨슈머의 중복 처리는 이번 PoC 범위 밖이라 **측정하지 않았다.**
-- A안의 "claim~처리완료 p50=25ms"와는 **측정 구간이 달라 직접 비교할 수 없다.** A안의 트리거 지연은
-  `PaymentFanOutRelayScheduler`의 `@Scheduled(cron = "0 * * * * *")`(기본 1분 주기) 설정값에서
-  나오며 이번에 실측하지 않았다.
+- 비용이 사라진 것이 아니라 **릴레이로 옮겨졌다.** 이번에는 릴레이 쪽 실행 시간(Payment N건 생성 시간)을 측정하지 않았다.
+- 순차 실행이라 "마지막 참여자가 락을 오래 쥐어 다른 요청이 대기하는 영향"(동시 요청의 대기 시간)은 직접 측정하지 않았고,
+  락 점유 시간의 상한만 본 것이다.
+- 로컬 Docker + fake 환경의 상대 비교이며 절대값은 프로덕션 근거가 아니다. 각 N당 5회라 min/max 편차가 크다(예: N=500 변경 전 274~1109ms).
+- 측정 중 마감 임박 알림 스케줄러가 끼어들어 정리 단계가 FK 위반으로 실패한 적이 있어(마감 30분 설정), 마감을 30일 뒤로 바꾸고
+  알림도 정리하도록 고친 뒤 다시 측정한 결과만 위에 기록했다.
