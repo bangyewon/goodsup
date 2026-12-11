@@ -7,7 +7,6 @@ import com.goodsup.demo.payment.domain.RetryOutcome;
 import com.goodsup.demo.payment.dto.ParticipantOrder;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.dao.DataAccessException;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 
@@ -59,69 +58,73 @@ public class PaymentFanOutRelayScheduler {
     }
 
     private boolean processOne(Long outboxEventId, LocalDateTime now, LocalDateTime staleBefore, String workerId) {
-        Optional<Long> goodsFundingId = outboxEventService.tryClaim(outboxEventId, workerId, now, staleBefore);
-        if (goodsFundingId.isEmpty()) {
+        Optional<Long> claimed = outboxEventService.tryClaim(outboxEventId, workerId, now, staleBefore);
+        if (claimed.isEmpty()) {
             return false;
         }
 
+        Long goodsFundingId = claimed.get();
+
         try {
-            createPayments(goodsFundingId.get());
-            //TODO 이거 예외 맞음?
-        } catch (DataAccessException e) {
-            RetryOutcome outcome = outboxEventService.markPendingForRetry(
-                    workerId, outboxEventId,"payment 생성 실패", now, BASE_BACKOFF, MAX_BACKOFF, MAX_ATTEMPTS);
-            switch (outcome) {
-                case EXHAUSTED -> log.error("payment 생성 재시도 소진 : outboxEventId={}, goodsFundingId={}",
-                        outboxEventId, goodsFundingId.get(), e);
-                case SCHEDULED -> log.warn("Payment 생성 실패, 재시도 예약: outboxEventId={}, goodsFundingId={}",
-                        outboxEventId, goodsFundingId.get(), e);
+            createPayments(goodsFundingId);
+
+            List<Long> paymentIds = paymentService.findRequestedPaymentIdsByGoodsFundingId(goodsFundingId);
+            boolean allDone = true;
+            boolean anyAwaitingPg = false;
+            for (Long paymentId : paymentIds) {
+                ChargeOutcome chargeOutcome = paymentChargeExecutor.charge(paymentId);
+                if (chargeOutcome != ChargeOutcome.DONE) {
+                    allDone = false;
+                }
+                if (chargeOutcome == ChargeOutcome.AWAITING_PG) {
+                    anyAwaitingPg = true;
+                }
+            }
+
+            if (allDone) {
+                if (!outboxEventService.markProcessed(workerId, outboxEventId)) {
+                    log.info("outbox 소유권 없음 : outboxEventId={}, workerId={}", outboxEventId, workerId);
+                    return false;
+                }
+                return true;
+            }
+
+            if (anyAwaitingPg) {
+                if (!outboxEventService.markPendingRecheck(workerId, outboxEventId, now, PENDING_RECHECK_INTERVAL)) {
+                    log.info("outbox 소유권 없음 : outboxEventId={}, workerId={}", outboxEventId, workerId);
+                }
+                return false;
+            }
+
+            RetryOutcome retryOutcome = outboxEventService.markPendingForRetry(
+                    workerId, outboxEventId, "일부 결제 미완료", now, BASE_BACKOFF, MAX_BACKOFF, MAX_ATTEMPTS);
+            switch (retryOutcome) {
+                case EXHAUSTED -> {
+                    paymentService.markAllRemainingRequestedAsFailed(goodsFundingId);
+                    log.error("결제 fan-out 최대 재시도 초과: outboxEventId={}, goodsFundingId={}",
+                            outboxEventId, goodsFundingId);
+                }
+                case NOT_OWNER -> log.info("outbox 소유권 없음 : outboxEventId={}, workerId={}",
+                        outboxEventId, workerId);
+                case SCHEDULED -> {
+                }
+            }
+            return false;
+
+        } catch (RuntimeException e) {
+            RetryOutcome retryOutcome = outboxEventService.markPendingForRetry(
+                    workerId, outboxEventId, "예상치 못한 오류: " + e.getClass().getSimpleName(), now,
+                    BASE_BACKOFF, MAX_BACKOFF, MAX_ATTEMPTS);
+            switch (retryOutcome) {
+                case EXHAUSTED -> log.error("재시도 소진, 수동 확인 필요: outboxEventId={}, goodsFundingId={}",
+                        outboxEventId, goodsFundingId, e);
+                case SCHEDULED -> log.warn("실패, 재시도 예약: outboxEventId={}, goodsFundingId={}",
+                        outboxEventId, goodsFundingId, e);
                 case NOT_OWNER -> log.info("outbox 소유권 없음 : outboxEventId={}, workerId={}",
                         outboxEventId, workerId);
             }
             return false;
         }
-
-        List<Long> paymentIds = paymentService.findRequestedPaymentIdsByGoodsFundingId(goodsFundingId.get());
-        boolean allDone = true;
-        boolean anyAwaitingPg = false;
-        for (Long paymentId : paymentIds) {
-            ChargeOutcome outcome = paymentChargeExecutor.charge(paymentId);
-            if (outcome != ChargeOutcome.DONE) {
-                allDone = false;
-            }
-            if (outcome == ChargeOutcome.AWAITING_PG) {
-                anyAwaitingPg = true;
-            }
-        }
-
-        if (allDone) {
-            if (!outboxEventService.markProcessed(workerId, outboxEventId)) {
-                log.info("outbox 소유권 없음 : outboxEventId={}, workerId={}", outboxEventId, workerId);
-                return false;
-            }
-            return true;
-        }
-
-        if (anyAwaitingPg) {
-            if (!outboxEventService.markPendingRecheck(workerId, outboxEventId, now, PENDING_RECHECK_INTERVAL)) {
-                log.info("outbox 소유권 없음 : outboxEventId={}, workerId={}", outboxEventId, workerId);
-            }
-            return false;
-        }
-
-        RetryOutcome outcome = outboxEventService.markPendingForRetry(
-                workerId, outboxEventId, "일부 결제 미완료", now, BASE_BACKOFF, MAX_BACKOFF, MAX_ATTEMPTS);
-        switch (outcome) {
-            case EXHAUSTED -> {
-                paymentService.markAllRemainingRequestedAsFailed(goodsFundingId.get());
-                log.error("결제 fan-out 최대 재시도 초과: outboxEventId={}, goodsFundingId={}",
-                        outboxEventId, goodsFundingId.get());
-            }
-            case NOT_OWNER -> log.info("outbox 소유권 없음 : outboxEventId={}, workerId={}",
-                    outboxEventId, workerId);
-            case SCHEDULED -> { }
-        }
-        return false;
     }
 
     private void createPayments(Long goodsFundingId) {
