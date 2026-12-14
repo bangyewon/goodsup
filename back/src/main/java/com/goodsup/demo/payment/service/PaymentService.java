@@ -60,6 +60,12 @@ public class PaymentService {
                 .orElseThrow(() -> new GoodsException(ErrorCode.ENTITY_NOT_FOUND));
         return payment.markSucceeded(pgTransactionId);
     }
+    @Transactional(readOnly = true)
+    public boolean isSucceededWith(Long paymentId, String pgTransactionId) {
+        Payment payment = paymentRepository.findById(paymentId)
+                .orElseThrow(() -> new GoodsException(ErrorCode.ENTITY_NOT_FOUND));
+        return payment.isSucceededWith(pgTransactionId);
+    }
 
     @Transactional
     public void markAllRemainingRequestedAsFailed(Long goodsFundingId) {

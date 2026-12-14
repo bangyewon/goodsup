@@ -37,7 +37,7 @@ public class OutboxEvent extends BaseEntity {
     private OutboxEventType eventType;
 
     @Column(name = "aggregate_id", nullable = false)
-    private Long aggregateId;
+    private Long aggregateId; // 어떤 공구인지
 
     @Enumerated(EnumType.STRING)
     @Column(name = "status", nullable = false)

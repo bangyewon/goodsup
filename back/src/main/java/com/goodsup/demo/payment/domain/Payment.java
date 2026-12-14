@@ -16,6 +16,8 @@ import lombok.Builder;
 import lombok.Getter;
 import lombok.NoArgsConstructor;
 
+import java.util.Objects;
+
 @Entity
 @Getter
 @Table(name = "payment",
@@ -73,5 +75,9 @@ public class Payment extends BaseEntity {
         }
         this.status = PaymentStatus.FAILED;
         return true;
+    }
+    public boolean isSucceededWith(String pgTransactionId) {
+        return this.status == PaymentStatus.SUCCEEDED
+                && Objects.equals(this.pgTransactionId, pgTransactionId);
     }
 }
