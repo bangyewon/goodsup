@@ -66,7 +66,7 @@ public class PaymentFanOutRelayScheduler {
         Long goodsFundingId = claimed.get();
 
         try {
-            createPayments(goodsFundingId);
+            PaymentsCreated(goodsFundingId);
 
             List<Long> paymentIds = paymentService.findRequestedPaymentIdsByGoodsFundingId(goodsFundingId);
             boolean allDone = true;
@@ -133,5 +133,12 @@ public class PaymentFanOutRelayScheduler {
                 .map(o -> new ParticipantOrder(o.orderId(), o.quantity() * price, o.paymentMethod()))
                 .toList();
         paymentService.createRequestedPaymentsForFunding(goodsFundingId, participantOrders);
+    }
+
+    private void PaymentsCreated(Long goodsFundingId) {
+        if (paymentService.hasPaymentsForFunding(goodsFundingId)) {
+            return;
+        }
+        createPayments(goodsFundingId);
     }
 }

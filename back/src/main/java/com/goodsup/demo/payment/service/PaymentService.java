@@ -93,4 +93,8 @@ public class PaymentService {
             case PENDING -> { }
         }
     }
+    @Transactional(readOnly = true)
+    public boolean hasPaymentsForFunding(Long goodsFundingId) {
+        return paymentRepository.existsByGoodsFundingId(goodsFundingId);
+    }
 }
