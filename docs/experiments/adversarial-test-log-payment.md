@@ -73,3 +73,28 @@ N=100, 500에서 변경 후 값이 12~16ms로 일관된 것은 여러 실행에�
 - 로컬 Docker + fake 환경의 상대 비교이며 절대값은 프로덕션 근거가 아니다. 각 N당 5회라 min/max 편차가 크다(예: N=500 변경 전 274~1109ms).
 - 측정 중 마감 임박 알림 스케줄러가 끼어들어 정리 단계가 FK 위반으로 실패한 적이 있어(마감 30분 설정), 마감을 30일 뒤로 바꾸고
   알림도 정리하도록 고친 뒤 다시 측정한 결과만 위에 기록했다.
+
+## 멱등키 보완 1단계 실측 (#19, ADR-0007 실험 4·A2 재실행)
+
+대상: `LoggingPgPaymentGateway`(main mock)와 `FakePgPaymentGateway`(테스트)가 멱등키별 첫 승인을 재생하도록 바꾼 변경(SUCCESS만 재생),
+`PaymentChargeExecutor.handleSuccess`의 재생 승인 판정(`Payment.isSucceededWith`). 선점(2단계)은 아직 없다.
+`FakePgPaymentGateway`는 **요청 수(`callCountFor`)와 실제 승인 수(`chargeCountFor`)를 분리**해 센다.
+
+| # | 시나리오 | 가설 | 실측 결과 |
+|---|---|---|---|
+| A2 재실행 | lease 만료로 두 워커가 같은 결제를 동시에 PG에 호출 | 요청 2, 승인 1(두 번째는 같은 키로 재생) | **가설대로.** 요청 2 / 승인 1, 두 워커 모두 예외 없이 종료, 두 결제 `SUCCEEDED`(기존 단언 유지) |
+| A8 | PG 승인 직후 `markSucceeded`에 DB 예외를 1회 주입 → outbox 재시도 | 재시도에서 요청 2, 승인 1, 같은 `pgTransactionId`로 `SUCCEEDED` | **가설대로.** 1회차 후 결제 `REQUESTED` + outbox `PENDING`, 재시도 후 `PROCESSED`. 요청 수=2, 승인 수=1, 두 `markSucceeded` 호출의 `pgTransactionId`가 같고 DB 값과 일치 |
+| A8 대조군 | 같은 흐름에서 Fake가 멱등키를 무시 | 승인 2(이중 승인 재현) | **재현됨.** 요청 수=2, 승인 수=2 |
+
+**관찰**
+- 같은 테스트 흐름이 Fake의 키 처리 여부만으로 승인 1건 / 2건으로 갈렸다. 이 방어가 실제로 효과가 있다는 근거는 이 대조다.
+- 기존 A1~A7, B1, C1, C2를 포함한 `PaymentFanOutRelayConcurrencyTest` 11건이 모두 통과했다(회귀 없음).
+- `PaymentService`에 `@MockitoSpyBean`을 걸고 `doThrow(...).doCallRealMethod()`로 DB 오류를 1회 주입하는 방식은 의도대로 동작했다
+  (스파이가 `@Transactional` 프록시 위에서도 실제 메서드를 정상 호출).
+
+**해석 시 주의**
+- 검증된 범위는 **같은 프로세스 안의 재시도**뿐이다. mock/Fake의 키 기록이 인메모리라 프로세스 크래시 후 재시작, 다중 인스턴스는
+  검증하지 못했다(ADR-0007 "이슈 #9로 넘기는 검증 항목").
+- Fake의 "SUCCESS만 재생" 규칙은 우리 가정이며 실제 PG의 실패 응답 재생 여부는 확인하지 않았다.
+- A2 재실행에서 worker2는 재생된 승인으로 `markSucceeded`가 `false`를 받는다. 재생 판정(`isSucceededWith`) 로그 분류가 이 경로에서
+  `info`로 나가는지는 로그 단언으로 확인하지 않았다.
