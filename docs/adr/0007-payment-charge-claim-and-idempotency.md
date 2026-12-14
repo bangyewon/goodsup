@@ -1,8 +1,8 @@
 # ADR 0007: 결제 단위 PG 호출 선점과 멱등키 기반 이중 결제 방지
 
-- 상태: 논의 중 (구현 전 초안 — 사람 확인 필요, 아직 코드 작성 안 함)
+- 상태: **1단계(멱등키) 구현·실측 완료, 2단계(결제 선점)는 보류** — #9(실제 PG 연동) 결과를 본 뒤 재판단(아래 "결정")
 - 작성일: 2026-12-03
-- 관련 이슈: #9
+- 관련 이슈: #19(구현·실측), #9(실제 PG 연동)
 - 관련 ADR: [0004](./0004-payment-fanout-trigger-strategy.md), [0005](./0005-partial-fanout-failure-refund-strategy.md),
   [0006](./0006-pending-payment-state-and-timeout-policy.md)
 
@@ -28,9 +28,11 @@ ADR-0004의 실측(적대적 테스트 A2, `docs/experiments/adversarial-test-lo
 4. **PG 승인 성공 후 DB 반영 실패 시 재승인.** 동시 호출(A2)이 아니라 워커 한 명만으로도 이중 승인이 생긴다.
    1. PG 승인 성공(돈 나감)
    2. `markSucceeded`에서 DB 오류로 롤백 → 결제는 `REQUESTED`로 남음
-   3. `PaymentChargeExecutor.handleSuccess`가 `DataAccessException`/`TransactionException`만 잡아
-      `pgTransactionId`를 `log.error`로 남기고 **예외를 다시 던진다.** 예외는 `charge()`와 릴레이의 결제 루프를
-      빠져나가므로, **같은 공구의 남은 결제는 이번 회차에 호출되지 않는다.**
+   3. `PaymentChargeExecutor.handleSuccess`에는 이 예외를 잡는 catch가 없다. 예외가 그대로 전파되어 `charge()`와 릴레이의
+      결제 루프를 빠져나가므로, **같은 공구의 남은 결제는 이번 회차에 호출되지 않는다.** 이 경로에서 `pgTransactionId`를
+      남기는 곳은 없다(실행기는 로그를 남기지 않고, 릴레이 catch는 예외만 기록한다). 승인번호의 흔적은 mock PG의 info 로그
+      (`PG 결제 승인 요청 … pgTransactionId`)와, 실제 PG 연동 후에는 PG 쪽 기록뿐이다. 로그만 남기고 다시 던지는 catch는
+      이중 승인을 막지도 못해 두지 않기로 했다.
    4. 릴레이의 `catch (RuntimeException)`이 `markPendingForRetry`로 row를 `PENDING`으로 되돌린다. `attemptCount`를
       소모하고 `BASE_BACKOFF × 2^attemptCount`(첫 재시도 20초, 최대 10분) 뒤로 예약한다. 소진(`MAX_ATTEMPTS`=11) 시
       이 경로는 결제 일괄 실패 처리 없이 "수동 확인 필요" 로그만 남긴다.
@@ -40,7 +42,7 @@ ADR-0004의 실측(적대적 테스트 A2, `docs/experiments/adversarial-test-lo
 
    이 경우 아래 1차 방어(선점)는 재승인을 lease만큼 **늦출 뿐 막지 못한다**(선점은 해제되지 않고 남지만, lease가
    끝나면 재선점 후 재호출). 막을 수 있는 것은 같은 키의 재요청에 첫 승인을 돌려주는 **멱등키(2차 방어)**나
-   재호출 전 PG 조회뿐이다. 3의 `log.error`는 이중 승인을 막지 못하고, 추적 근거(`pgTransactionId`)만 남기는 임시 조치다.
+   재호출 전 PG 조회뿐이다.
 
 ## 비교 대상
 
@@ -146,11 +148,17 @@ A는 단독안이 아니라 C의 2차 방어로 포함한다.
 ### 2차 방어 — 멱등키를 지키는 mock PG (1단계, 먼저 구현)
 
 - `LoggingPgPaymentGateway`(main, 임시 mock PG)를 `idempotencyKey`별로 첫 **승인** 결과를 저장·재생하도록 바꾼다
-  (`ConcurrentHashMap.computeIfAbsent`). 같은 키로 다시 호출되면 새로 승인하지 않고 저장된 `PgChargeResult`를 돌려준다.
+  (`ConcurrentHashMap.putIfAbsent`). 같은 키로 다시 호출되면 새로 승인하지 않고 저장된 `PgChargeResult`를 돌려준다.
+  같은 키에 **요청 내용(주문 id·금액·결제수단)이 다르면 `IllegalStateException`으로 거절**한다(실제 PG의 키-요청 불일치
+  거절을 흉내 냄. 전용 예외와 처리 경로는 #9에서 PG 응답을 확인한 뒤 정한다).
+  - **main mock(`LoggingPgPaymentGateway`)** 은 항상 `SUCCESS`만 반환하므로 "`SUCCESS`만 저장" 분기가 없다.
+    `putIfAbsent`로 원자적으로 저장하고, 재생된 호출이면 버려지는 새 승인은 부작용이 없다.
+  - **테스트 Fake(`FakePgPaymentGateway`)** 는 `FAILURE`/`PENDING`도 반환하고 승인 수를 세는 부작용이 있어
+    `putIfAbsent`를 쓸 수 없다. 아래 `computeIfAbsent` + `null` 방식을 쓴다.
 - **재생 대상은 `SUCCESS`만으로 한정한다.** `PENDING`까지 재생하면 `AWAITING_PG` 재확인이 영원히 `PENDING`만 받고
   (아래 "PENDING 재확인과 멱등키 재생의 충돌"), `FAILURE`까지 재생하면 일시 실패 후 재시도가 영원히 실패한다.
   이미 승인된(돈이 나간) 결과만 재생하면 이중 승인은 막으면서 두 충돌을 피한다. 실제 PG의 키 동작은 이슈 #9에서 확인한다.
-- **구현 주의 — `computeIfAbsent`는 매핑 함수가 돌려준 값을 그대로 저장한다.** "SUCCESS만 저장"하려면 매핑 함수가
+- **Fake 구현 주의 — `computeIfAbsent`는 매핑 함수가 돌려준 값을 그대로 저장한다.** "SUCCESS만 저장"하려면 매핑 함수가
   성공이 아닐 때 **`null`을 돌려줘야** 한다(`null`이면 저장하지 않는다). 그러면 `computeIfAbsent`의 반환값도 `null`이
   되므로, 이번 호출의 실제 결과(`PENDING`/`FAILURE`)는 매핑 함수 밖의 지역 변수로 따로 받아 호출자에게 돌려준다.
 
@@ -165,7 +173,8 @@ A는 단독안이 아니라 C의 2차 방어로 포함한다.
   - 키가 이미 있으면 매핑 함수가 돌지 않으므로 `fresh[0]`은 `null`이고 `stored`가 반환된다.
   - 매핑 함수 안에서 같은 맵을 수정하지 않는다(`ConcurrentHashMap` 규약 위반).
 - 1단계는 선점 없이 들어가므로, 동시 호출(A2)에서 두 요청이 같은 키로 **동시에** 도달하는 경우도 승인 1건이어야 한다.
-  `computeIfAbsent`가 같은 키의 동시 호출을 직렬화하므로 mock 수준에서는 성립한다.
+  `putIfAbsent`/`computeIfAbsent`가 같은 키의 동시 호출을 원자적으로 처리하므로 mock 수준에서는 성립한다.
+  A2 재실행에서 요청 2·승인 1로 실측했다(`adversarial-test-log-payment.md`).
 - **목적:** 크래시·타임아웃·재claim 때문에 같은 결제가 다시 호출돼도 **PG 승인은 한 번만** 일어나게 한다.
   멱등키를 도입하는 가장 큰 이유는 "PG는 승인했는데 DB 반영 전에 프로세스가 죽은 경우"다. 이 경우 재시작 후 결제는
   `REQUESTED`로 남아 있고, 같은 결제를 다시 호출할 수밖에 없다.
@@ -218,10 +227,21 @@ A는 단독안이 아니라 C의 2차 방어로 포함한다.
 기존 A1·A3~A6·B1이 회귀 없이 통과하는지도 확인한다. 재현 여부와 무관하게 모든 시나리오를
 `docs/experiments/adversarial-test-log-payment.md`에 기록한다.
 
-## 결정 (초안)
+## 결정 (초안 — 2단계 판단은 사람 확인 필요)
 
 - **구현 순서: 멱등키(1단계) → 선점(2단계).** 1단계에서 실험 2·3·4를 먼저 실측하고, 2단계에서 실험 1·5~9를 실측한다.
   1단계 결과(배경 4와 A2의 승인 수가 1)가 확인되면 2단계 도입 여부와 시기를 다시 판단한다.
+- **1단계 실측 결과(완료):** A2 재실행은 요청 2·승인 1, A8(PG 승인 후 `markSucceeded` DB 오류 → 재시도)은 요청 2·승인 1·
+  같은 `pgTransactionId`로 `SUCCEEDED`, 키를 무시하는 대조군은 승인 2(이중 승인 재현). 기존 테스트 회귀 없음.
+  검증된 범위는 **같은 프로세스 안의 재시도**뿐이다(크래시 후 재시작·다중 인스턴스는 #9).
+  **남은 한계:** 재생 판정(`isSucceededWith`)이 `info`로 분류되는지, 진짜 불일치가 `error`로 남는지는 로그 단언·단위 테스트로
+  확인하지 않았다(결과 상태만 단언).
+- **2단계(결제 선점)는 보류하고 #9 결과를 본 뒤 재판단한다.** 1단계로 이중 *승인*은 막혔고 선점이 더하는 효과는 중복 *호출*
+  감소(A2 요청 2→1)뿐이다. 선점은 크래시 후 재호출·배경 4를 막지 못하고 lease만큼 늦출 뿐이라, 실제 위험의 핵심은 PG가
+  멱등키를 지키는지다. 재판단 기준: PG가 키를 안정적으로 지키면 선점은 거의 불필요하고, 지키지 않으면 선점보다 먼저
+  "재호출 전 PG 조회"를 검토한다. lease 길이도 PG 타임아웃이 정해져야 정할 수 있다. 도입한다면 토큰·해제 허용 목록 없이
+  종결 전이에서만 선점을 비우는 최소 버전부터 시작한다(해제하지 않는 쪽이 안전한 쪽이고, 재시도 지연만 늘어난다).
+  이 판단은 아직 사람의 확인을 받지 않았다.
 - **C + 멱등키 mock(두 겹).** 위 비교에서 기존 `REQUESTED` 기반 코드·웹훅·환불 경로를 건드리지 않고
   크래시 복구가 lease 만료로 자동 처리되는 점이 B보다 낫다고 본다. 다만 이 판단은 코드를 읽고 한 것이며
   실측으로 확인되기 전에는 결론이 아니다.
