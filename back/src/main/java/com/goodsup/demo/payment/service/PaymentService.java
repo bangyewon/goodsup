@@ -50,8 +50,7 @@ public class PaymentService {
     public PaymentChargeSnapshot loadForCharge(Long paymentId) {
         Payment payment = paymentRepository.findById(paymentId)
                 .orElseThrow(() -> new GoodsException(ErrorCode.ENTITY_NOT_FOUND));
-        return new PaymentChargeSnapshot(payment.getId(), payment.getOrderId(), payment.getAmount(),
-                payment.getPaymentMethod(), payment.getStatus() != PaymentStatus.REQUESTED);
+        return PaymentChargeSnapshot.from(payment);
     }
 
     @Transactional
