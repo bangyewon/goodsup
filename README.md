@@ -29,7 +29,7 @@ Java 26 · Spring Boot 4 · MySQL · JUnit5 · Testcontainers
 ## 아키텍처
 
 <p align="center">
-  <img src="docs/assets/architecture.svg" alt="GoodsUp 아키텍처" width="880">
+  <img src="docs/assets/architecture.png" alt="GoodsUp 아키텍처" width="880">
 </p>
 
 - 공구 상태: `RECRUITING` → `FINISHED`(마지막 한 자리 참여) 또는 `FAILED`(마감까지 목표 미달 → 1시간 주기 스케줄러가 전이)
