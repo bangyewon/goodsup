@@ -1,6 +1,6 @@
 package com.goodsup.demo.payment.service;
 
-import com.goodsup.demo.payment.domain.ChargeOutcome;
+import com.goodsup.demo.payment.domain.enums.ChargeOutcome;
 import com.goodsup.demo.payment.dto.PaymentChargeSnapshot;
 import com.goodsup.demo.payment.dto.PgChargeRequest;
 import com.goodsup.demo.payment.dto.PgChargeResult;

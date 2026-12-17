@@ -2,8 +2,8 @@ package com.goodsup.demo.payment.service;
 
 import com.goodsup.demo.goods.service.GoodsFundingService;
 import com.goodsup.demo.orders.service.OrderService;
-import com.goodsup.demo.payment.domain.ChargeOutcome;
-import com.goodsup.demo.payment.domain.RetryOutcome;
+import com.goodsup.demo.payment.domain.enums.ChargeOutcome;
+import com.goodsup.demo.payment.domain.enums.RetryOutcome;
 import com.goodsup.demo.payment.dto.ParticipantOrder;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;

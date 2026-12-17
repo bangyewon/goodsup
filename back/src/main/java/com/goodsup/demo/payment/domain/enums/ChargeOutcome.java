@@ -1,4 +1,4 @@
-package com.goodsup.demo.payment.domain;
+package com.goodsup.demo.payment.domain.enums;
 
 public enum ChargeOutcome {
     // 결제 한건에 대한 상태값

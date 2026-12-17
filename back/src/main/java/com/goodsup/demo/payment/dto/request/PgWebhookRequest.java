@@ -1,6 +1,6 @@
 package com.goodsup.demo.payment.dto.request;
 
-import com.goodsup.demo.payment.domain.PgChargeStatus;
+import com.goodsup.demo.payment.domain.enums.PgChargeStatus;
 import jakarta.validation.constraints.NotNull;
 
 public record PgWebhookRequest(

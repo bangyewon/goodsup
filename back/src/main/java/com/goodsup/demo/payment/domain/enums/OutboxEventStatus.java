@@ -1,4 +1,4 @@
-package com.goodsup.demo.payment.domain;
+package com.goodsup.demo.payment.domain.enums;
 
 public enum OutboxEventStatus {
     // 공구에 대한 결제 상태값

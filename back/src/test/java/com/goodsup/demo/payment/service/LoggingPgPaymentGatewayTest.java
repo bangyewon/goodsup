@@ -1,6 +1,6 @@
 package com.goodsup.demo.payment.service;
 
-import com.goodsup.demo.payment.domain.PaymentMethod;
+import com.goodsup.demo.payment.domain.enums.PaymentMethod;
 import com.goodsup.demo.payment.dto.PgChargeRequest;
 import org.junit.jupiter.api.Test;
 

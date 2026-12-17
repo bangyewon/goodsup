@@ -1,5 +1,8 @@
 package com.goodsup.demo.payment.domain;
 
+import com.goodsup.demo.payment.domain.enums.OutboxEventStatus;
+import com.goodsup.demo.payment.domain.enums.OutboxEventType;
+import com.goodsup.demo.payment.domain.enums.RetryOutcome;
 import com.goodsup.demo.common.domain.BaseEntity;
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;

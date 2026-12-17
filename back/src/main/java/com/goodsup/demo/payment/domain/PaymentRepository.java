@@ -1,5 +1,6 @@
 package com.goodsup.demo.payment.domain;
 
+import com.goodsup.demo.payment.domain.enums.PaymentStatus;
 import jakarta.persistence.LockModeType;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Lock;
@@ -31,7 +32,7 @@ public interface PaymentRepository extends JpaRepository<Payment, Long> {
     Optional<Payment> findByOrderId(Long orderId);
 
     @Modifying
-    @Query("update Payment p set p.status = com.goodsup.demo.payment.domain.PaymentStatus.FAILED, p.updatedAt = :now "
-            + "where p.goodsFundingId = :goodsFundingId and p.status = com.goodsup.demo.payment.domain.PaymentStatus.REQUESTED")
+    @Query("update Payment p set p.status = com.goodsup.demo.payment.domain.enums.PaymentStatus.FAILED, p.updatedAt = :now "
+            + "where p.goodsFundingId = :goodsFundingId and p.status = com.goodsup.demo.payment.domain.enums.PaymentStatus.REQUESTED")
     int failRequestedByGoodsFundingId(@Param("goodsFundingId") Long goodsFundingId, @Param("now") LocalDateTime now);
 }

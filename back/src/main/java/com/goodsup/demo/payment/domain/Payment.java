@@ -1,5 +1,7 @@
 package com.goodsup.demo.payment.domain;
 
+import com.goodsup.demo.payment.domain.enums.PaymentMethod;
+import com.goodsup.demo.payment.domain.enums.PaymentStatus;
 import com.goodsup.demo.common.domain.BaseEntity;
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;

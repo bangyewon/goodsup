@@ -2,10 +2,10 @@ package com.goodsup.demo.payment.service;
 
 import com.goodsup.demo.common.exception.GoodsException;
 import com.goodsup.demo.payment.domain.Payment;
-import com.goodsup.demo.payment.domain.PaymentMethod;
+import com.goodsup.demo.payment.domain.enums.PaymentMethod;
 import com.goodsup.demo.payment.domain.PaymentRepository;
-import com.goodsup.demo.payment.domain.PaymentStatus;
-import com.goodsup.demo.payment.domain.PgChargeStatus;
+import com.goodsup.demo.payment.domain.enums.PaymentStatus;
+import com.goodsup.demo.payment.domain.enums.PgChargeStatus;
 import com.goodsup.demo.payment.dto.ParticipantOrder;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;

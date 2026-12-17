@@ -2,7 +2,7 @@ package com.goodsup.demo.orders.domain;
 
 import com.goodsup.demo.common.domain.BaseEntity;
 import com.goodsup.demo.goods.domain.GoodsFunding;
-import com.goodsup.demo.payment.domain.PaymentMethod;
+import com.goodsup.demo.payment.domain.enums.PaymentMethod;
 import com.goodsup.demo.user.domain.User;
 import jakarta.persistence.*;
 import lombok.AccessLevel;

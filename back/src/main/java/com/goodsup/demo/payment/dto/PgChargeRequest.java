@@ -1,6 +1,6 @@
 package com.goodsup.demo.payment.dto;
 
-import com.goodsup.demo.payment.domain.PaymentMethod;
+import com.goodsup.demo.payment.domain.enums.PaymentMethod;
 
 public record PgChargeRequest(Long orderId, int amount, PaymentMethod paymentMethod, String idempotencyKey) {
 

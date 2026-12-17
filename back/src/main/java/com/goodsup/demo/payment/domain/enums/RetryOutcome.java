@@ -1,4 +1,4 @@
-package com.goodsup.demo.payment.domain;
+package com.goodsup.demo.payment.domain.enums;
 
 public enum RetryOutcome {
     SCHEDULED, // 재시도 예약됨
