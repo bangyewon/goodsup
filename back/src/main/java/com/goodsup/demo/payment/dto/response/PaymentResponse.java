@@ -1,8 +1,8 @@
 package com.goodsup.demo.payment.dto.response;
 
 import com.goodsup.demo.payment.domain.Payment;
-import com.goodsup.demo.payment.domain.PaymentMethod;
-import com.goodsup.demo.payment.domain.PaymentStatus;
+import com.goodsup.demo.payment.domain.enums.PaymentMethod;
+import com.goodsup.demo.payment.domain.enums.PaymentStatus;
 
 public record PaymentResponse(
         Long id,

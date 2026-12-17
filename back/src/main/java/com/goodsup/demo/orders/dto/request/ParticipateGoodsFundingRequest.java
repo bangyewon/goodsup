@@ -3,7 +3,7 @@ package com.goodsup.demo.orders.dto.request;
 import com.goodsup.demo.goods.domain.GoodsFunding;
 import com.goodsup.demo.orders.domain.Orders;
 import com.goodsup.demo.user.domain.User;
-import com.goodsup.demo.payment.domain.PaymentMethod;
+import com.goodsup.demo.payment.domain.enums.PaymentMethod;
 import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Positive;
 

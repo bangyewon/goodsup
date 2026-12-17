@@ -1,6 +1,10 @@
 package com.goodsup.demo.payment.service;
 
-import com.goodsup.demo.payment.domain.ChargeOutcome;
+import com.goodsup.demo.goods.service.GoodsFundingService;
+import com.goodsup.demo.orders.service.OrderService;
+import com.goodsup.demo.payment.domain.enums.ChargeOutcome;
+import com.goodsup.demo.payment.domain.enums.RetryOutcome;
+import com.goodsup.demo.payment.dto.ParticipantOrder;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.scheduling.annotation.Scheduled;
@@ -25,6 +29,8 @@ public class PaymentFanOutRelayScheduler {
     static final Duration PENDING_RECHECK_INTERVAL = Duration.ofMinutes(30);
 
     private final OutboxEventService outboxEventService;
+    private final OrderService orderService;
+    private final GoodsFundingService goodsFundingService;
     private final PaymentService paymentService;
     private final PaymentChargeExecutor paymentChargeExecutor;
 
@@ -52,40 +58,83 @@ public class PaymentFanOutRelayScheduler {
     }
 
     private boolean processOne(Long outboxEventId, LocalDateTime now, LocalDateTime staleBefore, String workerId) {
-        Optional<Long> goodsFundingId = outboxEventService.tryClaim(outboxEventId, workerId, now, staleBefore);
-        if (goodsFundingId.isEmpty()) {
+        Optional<Long> claimed = outboxEventService.tryClaim(outboxEventId, workerId, now, staleBefore);
+        if (claimed.isEmpty()) {
             return false;
         }
 
-        List<Long> paymentIds = paymentService.findRequestedPaymentIdsByGoodsFundingId(goodsFundingId.get());
-        boolean allDone = true;
-        boolean anyAwaitingPg = false;
-        for (Long paymentId : paymentIds) {
-            ChargeOutcome outcome = paymentChargeExecutor.charge(paymentId);
-            if (outcome != ChargeOutcome.DONE) {
-                allDone = false;
-            }
-            if (outcome == ChargeOutcome.AWAITING_PG) {
-                anyAwaitingPg = true;
-            }
-        }
+        Long goodsFundingId = claimed.get();
 
-        if (allDone) {
-            outboxEventService.markProcessed(outboxEventId);
-            return true;
-        }
+        try {
+            createPayments(goodsFundingId);
 
-        if (anyAwaitingPg) {
-            outboxEventService.markPendingRecheck(outboxEventId, now, PENDING_RECHECK_INTERVAL);
+            List<Long> paymentIds = paymentService.findRequestedPaymentIdsByGoodsFundingId(goodsFundingId);
+            boolean allDone = true;
+            boolean anyAwaitingPg = false;
+            for (Long paymentId : paymentIds) {
+                ChargeOutcome chargeOutcome = paymentChargeExecutor.charge(paymentId);
+                if (chargeOutcome != ChargeOutcome.DONE) {
+                    allDone = false;
+                }
+                if (chargeOutcome == ChargeOutcome.AWAITING_PG) {
+                    anyAwaitingPg = true;
+                }
+            }
+
+            if (allDone) {
+                if (!outboxEventService.markProcessed(workerId, outboxEventId)) {
+                    log.info("outbox 소유권 없음 : outboxEventId={}, workerId={}", outboxEventId, workerId);
+                    return false;
+                }
+                return true;
+            }
+
+            if (anyAwaitingPg) {
+                if (!outboxEventService.markPendingRecheck(workerId, outboxEventId, now, PENDING_RECHECK_INTERVAL)) {
+                    log.info("outbox 소유권 없음 : outboxEventId={}, workerId={}", outboxEventId, workerId);
+                }
+                return false;
+            }
+
+            RetryOutcome retryOutcome = outboxEventService.markPendingForRetry(
+                    workerId, outboxEventId, "일부 결제 미완료", now, BASE_BACKOFF, MAX_BACKOFF, MAX_ATTEMPTS);
+            switch (retryOutcome) {
+                case EXHAUSTED -> {
+                    paymentService.markAllRemainingRequestedAsFailed(goodsFundingId);
+                    log.error("결제 fan-out 최대 재시도 초과: outboxEventId={}, goodsFundingId={}",
+                            outboxEventId, goodsFundingId);
+                }
+                case NOT_OWNER -> log.info("outbox 소유권 없음 : outboxEventId={}, workerId={}",
+                        outboxEventId, workerId);
+                case SCHEDULED -> {
+                }
+            }
+            return false;
+
+        } catch (RuntimeException e) {
+            RetryOutcome retryOutcome = outboxEventService.markPendingForRetry(
+                    workerId, outboxEventId, "예상치 못한 오류: " + e.getClass().getSimpleName(), now,
+                    BASE_BACKOFF, MAX_BACKOFF, MAX_ATTEMPTS);
+            switch (retryOutcome) {
+                case EXHAUSTED -> log.error("재시도 소진, 수동 확인 필요: outboxEventId={}, goodsFundingId={}",
+                        outboxEventId, goodsFundingId, e);
+                case SCHEDULED -> log.warn("실패, 재시도 예약: outboxEventId={}, goodsFundingId={}",
+                        outboxEventId, goodsFundingId, e);
+                case NOT_OWNER -> log.info("outbox 소유권 없음 : outboxEventId={}, workerId={}",
+                        outboxEventId, workerId);
+            }
             return false;
         }
+    }
 
-        boolean terminallyFailed = outboxEventService.markPendingForRetry(
-                outboxEventId, "일부 결제 미완료", now, BASE_BACKOFF, MAX_BACKOFF, MAX_ATTEMPTS);
-        if (terminallyFailed) {
-            paymentService.markAllRemainingRequestedAsFailed(goodsFundingId.get());
-            log.error("결제 fan-out 최대 재시도 초과: outboxEventId={}, goodsFundingId={}", outboxEventId, goodsFundingId.get());
+    private void createPayments(Long goodsFundingId) {
+        if (paymentService.hasPaymentsForFunding(goodsFundingId)) {
+            return;
         }
-        return false;
+        int price = goodsFundingService.getPrice(goodsFundingId);
+        List<ParticipantOrder> participantOrders = orderService.findFundingOrders(goodsFundingId).stream()
+                .map(o -> new ParticipantOrder(o.orderId(), o.quantity() * price, o.paymentMethod()))
+                .toList();
+        paymentService.createRequestedPaymentsForFunding(goodsFundingId, participantOrders);
     }
 }

@@ -40,6 +40,13 @@ public class GoodsFundingService {
     }
 
     @Transactional(readOnly = true)
+    public int getPrice(Long goodsFundingId) {
+        return goodsFundingRepository.findById(goodsFundingId)
+                .orElseThrow(() -> new GoodsException(ErrorCode.ENTITY_NOT_FOUND))
+                .getPrice();
+    }
+
+    @Transactional(readOnly = true)
     public ShowGoodsFundingResponse showGoodsFunding(Long goodsId) {
         GoodsFunding goodsFunding = goodsFundingRepository.findById(goodsId).orElseThrow(
                 () -> new GoodsException(ErrorCode.ENTITY_NOT_FOUND));

@@ -2,10 +2,10 @@ package com.goodsup.demo.payment.service;
 
 import com.goodsup.demo.common.exception.GoodsException;
 import com.goodsup.demo.payment.domain.Payment;
-import com.goodsup.demo.payment.domain.PaymentMethod;
+import com.goodsup.demo.payment.domain.enums.PaymentMethod;
 import com.goodsup.demo.payment.domain.PaymentRepository;
-import com.goodsup.demo.payment.domain.PaymentStatus;
-import com.goodsup.demo.payment.domain.PgChargeStatus;
+import com.goodsup.demo.payment.domain.enums.PaymentStatus;
+import com.goodsup.demo.payment.domain.enums.PgChargeStatus;
 import com.goodsup.demo.payment.dto.ParticipantOrder;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -54,6 +54,19 @@ class PaymentServiceTest {
                 .containsExactly(
                         tuple(1L, 10L, PaymentStatus.REQUESTED),
                         tuple(2L, 10L, PaymentStatus.REQUESTED));
+    }
+
+    @Test
+    void 이미_결제가_있는_주문은_건너뛰고_없는_주문만_생성한다() {
+        when(paymentRepository.findOrderIdsByGoodsFundingId(10L)).thenReturn(List.of(1L));
+
+        paymentService.createRequestedPaymentsForFunding(10L, List.of(
+                new ParticipantOrder(1L, 10000, PaymentMethod.CARD),
+                new ParticipantOrder(2L, 20000, PaymentMethod.CARD)));
+
+        ArgumentCaptor<Payment> captor = ArgumentCaptor.forClass(Payment.class);
+        verify(paymentRepository, times(1)).save(captor.capture());
+        assertThat(captor.getValue().getOrderId()).isEqualTo(2L);
     }
 
     @Test

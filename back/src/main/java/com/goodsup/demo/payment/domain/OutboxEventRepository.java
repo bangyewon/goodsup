@@ -19,8 +19,8 @@ public interface OutboxEventRepository extends JpaRepository<OutboxEvent, Long> 
     Optional<OutboxEvent> findByIdForUpdate(@Param("id") Long id);
 
     @Query("select o.id from OutboxEvent o where "
-            + "(o.status = com.goodsup.demo.payment.domain.OutboxEventStatus.PENDING and o.nextAttemptAt <= :now) "
-            + "or (o.status = com.goodsup.demo.payment.domain.OutboxEventStatus.PROCESSING and o.claimedAt <= :staleBefore) "
+            + "(o.status = com.goodsup.demo.payment.domain.enums.OutboxEventStatus.PENDING and o.nextAttemptAt <= :now) "
+            + "or (o.status = com.goodsup.demo.payment.domain.enums.OutboxEventStatus.PROCESSING and o.claimedAt <= :staleBefore) "
             + "order by o.nextAttemptAt asc")
     List<Long> findClaimableCandidateIds(@Param("now") LocalDateTime now, @Param("staleBefore") LocalDateTime staleBefore);
 }

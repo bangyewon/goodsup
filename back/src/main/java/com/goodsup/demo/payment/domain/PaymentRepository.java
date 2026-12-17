@@ -1,5 +1,6 @@
 package com.goodsup.demo.payment.domain;
 
+import com.goodsup.demo.payment.domain.enums.PaymentStatus;
 import jakarta.persistence.LockModeType;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Lock;
@@ -15,6 +16,8 @@ import java.util.Optional;
 @Repository
 public interface PaymentRepository extends JpaRepository<Payment, Long> {
 
+    boolean existsByGoodsFundingId(Long goodsFundingId);
+
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     @Query("select p from Payment p where p.id = :id")
     Optional<Payment> findByIdForUpdate(@Param("id") Long id);
@@ -23,10 +26,13 @@ public interface PaymentRepository extends JpaRepository<Payment, Long> {
     List<Long> findIdsByGoodsFundingIdAndStatus(
             @Param("goodsFundingId") Long goodsFundingId, @Param("status") PaymentStatus status);
 
+    @Query("select p.orderId from Payment p where p.goodsFundingId = :goodsFundingId")
+    List<Long> findOrderIdsByGoodsFundingId(@Param("goodsFundingId") Long goodsFundingId);
+
     Optional<Payment> findByOrderId(Long orderId);
 
     @Modifying
-    @Query("update Payment p set p.status = com.goodsup.demo.payment.domain.PaymentStatus.FAILED, p.updatedAt = :now "
-            + "where p.goodsFundingId = :goodsFundingId and p.status = com.goodsup.demo.payment.domain.PaymentStatus.REQUESTED")
+    @Query("update Payment p set p.status = com.goodsup.demo.payment.domain.enums.PaymentStatus.FAILED, p.updatedAt = :now "
+            + "where p.goodsFundingId = :goodsFundingId and p.status = com.goodsup.demo.payment.domain.enums.PaymentStatus.REQUESTED")
     int failRequestedByGoodsFundingId(@Param("goodsFundingId") Long goodsFundingId, @Param("now") LocalDateTime now);
 }

@@ -34,6 +34,8 @@
 - Lombok은 `@Getter`, `@Builder`, `@RequiredArgsConstructor`만 사용한다. `@Data`, `@Setter`는 엔티티에 사용하지 않는다(불변성 유지).
 - 로그는 `Logback` 사용, 운영 이슈 추적이 필요한 지점(락 획득 실패, 결제 실패, 종료 잡 판정)은 반드시 INFO 이상 레벨로 로그를 남긴다.
 
+- 결제 enum이나 상태 전이를 바꾸면 `docs/payment-enums.md`도 함께 갱신한다.
+
 ## 금지 패턴
 
 - **트랜잭션 안에서 외부 API를 동기 호출하지 않는다.** (화록 프로젝트에서 겪은 DB 커넥션 점유 문제 재발 방지)

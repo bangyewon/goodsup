@@ -1,6 +1,6 @@
 package com.goodsup.demo.payment.controller;
 
-import com.goodsup.demo.payment.domain.PgChargeStatus;
+import com.goodsup.demo.payment.domain.enums.PgChargeStatus;
 import com.goodsup.demo.payment.service.PaymentService;
 import com.goodsup.demo.payment.service.WebhookSignatureVerifier;
 import org.junit.jupiter.api.BeforeEach;

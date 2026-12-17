@@ -9,10 +9,11 @@ import com.goodsup.demo.orders.dto.request.ParticipateGoodsFundingRequest;
 import com.goodsup.demo.orders.service.OrderService;
 import com.goodsup.demo.payment.domain.OutboxEventRepository;
 import com.goodsup.demo.payment.domain.Payment;
-import com.goodsup.demo.payment.domain.PaymentMethod;
+import com.goodsup.demo.payment.domain.enums.PaymentMethod;
 import com.goodsup.demo.payment.domain.PaymentRepository;
-import com.goodsup.demo.payment.domain.PaymentStatus;
-import com.goodsup.demo.payment.domain.PgChargeStatus;
+import com.goodsup.demo.payment.domain.enums.PaymentStatus;
+import com.goodsup.demo.payment.dto.ParticipantOrder;
+import com.goodsup.demo.payment.domain.enums.PgChargeStatus;
 import com.goodsup.demo.user.domain.User;
 import com.goodsup.demo.user.domain.UserRepository;
 import org.junit.jupiter.api.AfterEach;
@@ -76,6 +77,11 @@ class PaymentBulkFailConcurrencyTest extends AbstractConcurrencyIntegrationTest 
             orderService.participateGoodsFunding(
                     participant.getId(), funding.getId(), new ParticipateGoodsFundingRequest(1, PaymentMethod.CARD));
         }
+        // ADR-0008: Payment는 릴레이가 생성하므로, 이 테스트의 사전조건은 릴레이의 생성 단계와 같은 호출로 만든다.
+        paymentService.createRequestedPaymentsForFunding(funding.getId(),
+                orderService.findFundingOrders(funding.getId()).stream()
+                        .map(o -> new ParticipantOrder(o.orderId(), o.quantity() * 1000, o.paymentMethod()))
+                        .toList());
         return funding.getId();
     }
 

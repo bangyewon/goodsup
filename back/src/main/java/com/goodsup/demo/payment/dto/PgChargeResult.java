@@ -1,6 +1,6 @@
 package com.goodsup.demo.payment.dto;
 
-import com.goodsup.demo.payment.domain.PgChargeStatus;
+import com.goodsup.demo.payment.domain.enums.PgChargeStatus;
 
 public record PgChargeResult(PgChargeStatus status, String pgTransactionId, String errorMessage) {
 

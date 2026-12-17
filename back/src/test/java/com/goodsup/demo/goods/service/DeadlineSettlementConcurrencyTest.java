@@ -9,7 +9,7 @@ import com.goodsup.demo.notification.domain.NotificationType;
 import com.goodsup.demo.notification.service.NotificationService;
 import com.goodsup.demo.orders.domain.OrdersRepository;
 import com.goodsup.demo.orders.dto.request.ParticipateGoodsFundingRequest;
-import com.goodsup.demo.payment.domain.PaymentMethod;
+import com.goodsup.demo.payment.domain.enums.PaymentMethod;
 import com.goodsup.demo.orders.service.OrderService;
 import com.goodsup.demo.payment.domain.OutboxEventRepository;
 import com.goodsup.demo.payment.domain.PaymentRepository;
