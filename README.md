@@ -52,7 +52,7 @@ Java 26 · Spring Boot 4 · MySQL · JUnit5 · Testcontainers
 **왜 Outbox인가** ([ADR-0004](docs/adr/0004-payment-fanout-trigger-strategy.md))
 
 <p align="center">
-  <img src="docs/assets/outbox.svg" alt="커밋 후 PG 직접 호출과 Transactional Outbox 비교" width="880">
+  <img src="docs/assets/outbox.png" alt="커밋 후 PG 직접 호출과 Transactional Outbox 비교" width="880">
 </p>
 
 트레이드오프는 각 ADR에 적었다. 요약하면 락 대기가 직렬이라 더 큰 규모는 확인하지 못했고, 결제 트리거 지연은 스케줄러 주기(1분)에 좌우된다. 결제 레코드 생성 비용은 참여 요청에서 릴레이로 옮겨졌을 뿐 사라지지 않았고, 릴레이 쪽 시간은 측정하지 않았다.
