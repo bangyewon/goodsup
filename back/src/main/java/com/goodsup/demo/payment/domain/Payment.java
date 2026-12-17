@@ -3,6 +3,7 @@ package com.goodsup.demo.payment.domain;
 import com.goodsup.demo.payment.domain.enums.PaymentMethod;
 import com.goodsup.demo.payment.domain.enums.PaymentStatus;
 import com.goodsup.demo.common.domain.BaseEntity;
+import com.goodsup.demo.payment.domain.enums.SuccessOutcome;
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
 import jakarta.persistence.EnumType;
@@ -62,13 +63,15 @@ public class Payment extends BaseEntity {
         this.status = PaymentStatus.REQUESTED;
     }
 
-    public boolean markSucceeded(String pgTransactionId) {
-        if (this.status != PaymentStatus.REQUESTED) {
-            return false;
+    public SuccessOutcome markSucceeded(String pgTransactionId) {
+        if (this.status == PaymentStatus.REQUESTED) {
+            this.status = PaymentStatus.SUCCEEDED;
+            this.pgTransactionId = pgTransactionId;
+            return SuccessOutcome.APPLIED;
         }
-        this.status = PaymentStatus.SUCCEEDED;
-        this.pgTransactionId = pgTransactionId;
-        return true;
+        return this.status == PaymentStatus.SUCCEEDED && Objects.equals(this.pgTransactionId, pgTransactionId)
+                ? SuccessOutcome.REPLAYED
+                : SuccessOutcome.CONFLICT;
     }
 
     public boolean markFailed() {
@@ -77,9 +80,5 @@ public class Payment extends BaseEntity {
         }
         this.status = PaymentStatus.FAILED;
         return true;
-    }
-    public boolean isSucceededWith(String pgTransactionId) {
-        return this.status == PaymentStatus.SUCCEEDED
-                && Objects.equals(this.pgTransactionId, pgTransactionId);
     }
 }

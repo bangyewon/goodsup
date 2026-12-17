@@ -1,7 +1,7 @@
 package com.goodsup.demo.payment.service;
 
 import com.goodsup.demo.payment.domain.enums.PaymentMethod;
-import com.goodsup.demo.payment.dto.PgChargeRequest;
+import com.goodsup.demo.payment.dto.request.PgChargeRequest;
 import org.junit.jupiter.api.Test;
 
 import static org.assertj.core.api.Assertions.assertThat;

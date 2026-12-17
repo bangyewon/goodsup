@@ -6,10 +6,12 @@ import com.goodsup.demo.payment.domain.Payment;
 import com.goodsup.demo.payment.domain.PaymentRepository;
 import com.goodsup.demo.payment.domain.enums.PaymentStatus;
 import com.goodsup.demo.payment.domain.enums.PgChargeStatus;
+import com.goodsup.demo.payment.domain.enums.SuccessOutcome;
 import com.goodsup.demo.payment.dto.ParticipantOrder;
 import com.goodsup.demo.payment.dto.PaymentChargeSnapshot;
 import com.goodsup.demo.payment.dto.response.PaymentResponse;
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -20,6 +22,7 @@ import java.util.Set;
 
 @Service
 @RequiredArgsConstructor
+@Slf4j
 public class PaymentService {
 
     private final PaymentRepository paymentRepository;
@@ -54,16 +57,10 @@ public class PaymentService {
     }
 
     @Transactional
-    public boolean markSucceeded(Long paymentId, String pgTransactionId) {
+    public SuccessOutcome markSucceeded(Long paymentId, String pgTransactionId) {
         Payment payment = paymentRepository.findByIdForUpdate(paymentId)
                 .orElseThrow(() -> new GoodsException(ErrorCode.ENTITY_NOT_FOUND));
         return payment.markSucceeded(pgTransactionId);
-    }
-    @Transactional(readOnly = true)
-    public boolean isSucceededWith(Long paymentId, String pgTransactionId) {
-        Payment payment = paymentRepository.findById(paymentId)
-                .orElseThrow(() -> new GoodsException(ErrorCode.ENTITY_NOT_FOUND));
-        return payment.isSucceededWith(pgTransactionId);
     }
 
     @Transactional
@@ -87,7 +84,13 @@ public class PaymentService {
                 .orElseThrow(() -> new GoodsException(ErrorCode.ENTITY_NOT_FOUND));
 
         switch (status) {
-            case SUCCESS -> payment.markSucceeded(pgTransactionId);
+            case SUCCESS -> {
+                if (payment.markSucceeded(pgTransactionId) == SuccessOutcome.CONFLICT) {
+                    log.error("웹훅은 SUCCESS인데 결제에 반영하지 못함(다른 승인으로 이미 성공했거나 다른 상태) - "
+                                    + "수동 확인 필요: orderId={}, paymentId={}, 현재 상태={}, 저장된 pgTransactionId={}, 웹훅 pgTransactionId={}",
+                            orderId, paymentId, payment.getStatus(), payment.getPgTransactionId(), pgTransactionId);
+                }
+            }
             case FAILURE -> payment.markFailed();
             case PENDING -> { }
         }

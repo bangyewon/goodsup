@@ -1,6 +1,6 @@
 package com.goodsup.demo.payment.service;
 
-import com.goodsup.demo.payment.dto.PgChargeRequest;
+import com.goodsup.demo.payment.dto.request.PgChargeRequest;
 import com.goodsup.demo.payment.dto.PgChargeResult;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
